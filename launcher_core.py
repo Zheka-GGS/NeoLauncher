@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import json
+import logging
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable
 
+
+logger = logging.getLogger("launcher_core")
 
 ProgressCallback = Callable[[str, int, int], None]
 
@@ -19,7 +22,7 @@ def _library():
         import minecraft_launcher_lib
     except ImportError as exc:
         raise RuntimeError(
-            "Не встановлено minecraft-launcher-lib. Виконайте pip install -r requirements.txt."
+            "minecraft-launcher-lib not installed. Run pip install -r requirements.txt."
         ) from exc
     return minecraft_launcher_lib
 
@@ -34,20 +37,20 @@ def default_game_directory() -> Path:
 def profile_directory(game_dir: str | Path, profile_id: str) -> Path:
     safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", profile_id).strip("._")
     if not safe_id:
-        raise ValueError("Некоректний ідентифікатор профілю Minecraft.")
+        raise ValueError("Invalid Minecraft profile identifier.")
     root = Path(game_dir).expanduser().resolve()
     profiles_root = root / "profiles"
     junction_check = getattr(profiles_root, "is_junction", None)
     if profiles_root.is_symlink() or (callable(junction_check) and junction_check()):
-        raise ValueError("Тека profiles є посиланням поза коренем Minecraft.")
+        raise ValueError("profiles directory is a symlink outside Minecraft root.")
     if profiles_root.exists() and profiles_root.resolve().parent != root:
-        raise ValueError("Тека profiles є посиланням поза коренем Minecraft.")
+        raise ValueError("profiles directory is a symlink outside Minecraft root.")
     result = profiles_root / safe_id
     junction_check = getattr(result, "is_junction", None)
     if result.is_symlink() or (callable(junction_check) and junction_check()):
-        raise ValueError("Тека інстансу є посиланням на зовнішній шлях.")
+        raise ValueError("Instance directory is a symlink to an external path.")
     if result.exists() and result.resolve().parent != profiles_root.resolve():
-        raise ValueError("Тека інстансу є посиланням на зовнішній шлях.")
+        raise ValueError("Instance directory is a symlink to an external path.")
     return result
 
 
@@ -104,15 +107,21 @@ def installed_versions(game_dir: str | Path) -> list[str]:
     )
 
 
-def available_versions() -> list[str]:
+def available_versions(version_type: str = "release") -> list[str]:
+    logger.info("Fetching available Minecraft versions from Mojang (type=%s)", version_type)
     lib = _library()
-    return [entry["id"] for entry in lib.utils.get_version_list() if entry.get("type") == "release"]
+    if version_type == "all":
+        versions = [entry["id"] for entry in lib.utils.get_version_list()]
+    else:
+        versions = [entry["id"] for entry in lib.utils.get_version_list() if entry.get("type") == version_type]
+    logger.info("Fetched %d Minecraft versions", len(versions))
+    return versions
 
 
 def _callbacks(progress: ProgressCallback | None) -> dict:
     if progress is None:
         return {}
-    state = {"status": "Підготовка", "current": 0, "total": 0}
+    state = {"status": "Preparing", "current": 0, "total": 0}
 
     def notify() -> None:
         progress(state["status"], state["current"], state["total"])
@@ -129,10 +138,10 @@ def _ensure_game_subdirectories(root: Path) -> None:
         directory = root / name
         junction_check = getattr(directory, "is_junction", None)
         if directory.is_symlink() or (callable(junction_check) and junction_check()):
-            raise RuntimeError(f"Відмовлено записувати в посилання Minecraft: {directory}")
+            raise RuntimeError(f"Denied writing to Minecraft symlink: {directory}")
         if directory.exists():
             if not directory.is_dir() or directory.resolve().parent != root:
-                raise RuntimeError(f"Некоректна тека Minecraft: {directory}")
+                raise RuntimeError(f"Incorrect Minecraft directory: {directory}")
         else:
             directory.mkdir()
 
@@ -141,9 +150,9 @@ def _validate_game_subdirectory(root: Path, name: str) -> Path:
     directory = root / name
     junction_check = getattr(directory, "is_junction", None)
     if directory.is_symlink() or (callable(junction_check) and junction_check()):
-        raise RuntimeError(f"Тека {name} не може бути символічним посиланням.")
+        raise RuntimeError(f"Directory {name} cannot be a symbolic link.")
     if directory.exists() and (not directory.is_dir() or directory.resolve().parent != root):
-        raise RuntimeError(f"Некоректна тека Minecraft: {directory}")
+        raise RuntimeError(f"Incorrect Minecraft directory: {directory}")
     return directory
 
 
@@ -154,6 +163,7 @@ def install_profile(
     progress: ProgressCallback | None = None,
     loader_version: str | None = None,
 ) -> str:
+    logger.info("Installing profile: version=%s loader=%s game_dir=%s", game_version, loader, game_dir)
     lib = _library()
     root = Path(game_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -171,7 +181,7 @@ def install_profile(
             try:
                 mod_loader = lib.mod_loader.get_mod_loader(loader_id)
             except ValueError as exc:
-                raise RuntimeError(f"minecraft-launcher-lib не підтримує {loader}.") from exc
+                raise RuntimeError(f"minecraft-launcher-lib does not support {loader}.") from exc
             profile_id = mod_loader.install(
                 game_version,
                 str(root),
@@ -179,7 +189,7 @@ def install_profile(
                 callback=callback,
             )
             if profile_id not in installed_versions(root):
-                raise RuntimeError(f"{loader} інсталятор не створив очікуваний профіль {profile_id}.")
+                raise RuntimeError(f"{loader} installer did not create expected profile {profile_id}.")
             return profile_id
 
         if loader == "Fabric" and hasattr(lib, "fabric"):
@@ -197,7 +207,7 @@ def install_profile(
             requested_forge = f"{game_version}-{loader_version}" if loader_version else None
             forge_version = requested_forge if requested_forge in forge_versions else (candidates[0] if candidates else lib.forge.find_forge_version(game_version))
             if not forge_version:
-                raise RuntimeError(f"Для Minecraft {game_version} не знайдено сумісної версії Forge.")
+                raise RuntimeError(f"No compatible Forge version found for Minecraft {game_version}.")
             lib.forge.install_forge_version(forge_version, str(root), callback=callback)
             matches = [
                 version for version in installed_versions(root)
@@ -205,9 +215,9 @@ def install_profile(
             ]
             if matches:
                 return matches[0]
-        raise RuntimeError(f"Встановлена версія minecraft-launcher-lib не підтримує {loader}.")
+        raise RuntimeError(f"Installed minecraft-launcher-lib version does not support {loader}.")
 
-    raise ValueError(f"Невідомий завантажувач: {loader}")
+    raise ValueError(f"Unknown loader: {loader}")
 
 
 def offline_uuid(username: str) -> str:
@@ -222,11 +232,11 @@ def java_executable(custom_path: str | Path | None = None) -> str:
     if custom_path:
         java = Path(custom_path).expanduser()
         if not java.is_file():
-            raise RuntimeError(f"Вказаний файл Java не знайдено: {java}")
+            raise RuntimeError(f"Specified Java file not found: {java}")
         return str(java.resolve())
     java = shutil.which("java")
     if not java:
-        raise RuntimeError("Java не знайдено. Встановіть Java, сумісну з версією Minecraft, і додайте її до PATH.")
+        raise RuntimeError("Java not found. Install Java compatible with your Minecraft version and add it to PATH.")
     return java
 
 
@@ -256,9 +266,9 @@ def build_command(
     try:
         command = lib.command.get_minecraft_command(version, str(root), options)
     except Exception as exc:
-        raise RuntimeError(f"Не вдалося сформувати команду запуску: {exc}") from exc
+        raise RuntimeError(f"Failed to form launch command: {exc}") from exc
     if not command:
-        raise RuntimeError("minecraft-launcher-lib повернула порожню команду запуску.")
+        raise RuntimeError("minecraft-launcher-lib returned an empty launch command.")
     return [str(part) for part in command]
 
 
@@ -271,9 +281,11 @@ def launch_game(
     instance_id: str | None = None,
     java_path: str | Path | None = None,
 ) -> int:
+    logger.info("Launching game: version=%s username=%s ram=%s instance_id=%s java=%s",
+                version, username, ram_gb, instance_id, java_path)
     command = build_command(version, game_dir, username, ram_gb, instance_id, java_path)
     instance_dir = profile_directory(game_dir, instance_id or version)
-    log(f"Запуск профілю {version} для {username}...")
+    log(f"Launching profile {version} for {username}...")
     process = subprocess.Popen(
         command,
         cwd=str(instance_dir),

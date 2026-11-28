@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import stat
@@ -18,6 +19,8 @@ import instance_manager
 import launcher_core
 from mod_manager import API, USER_AGENT, download_file
 
+
+logger = logging.getLogger("modpack_manager")
 
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_EXPANDED_BYTES = 3 * 1024 * 1024 * 1024
@@ -50,7 +53,7 @@ def _fetch_latest_pack_version(project_id: str) -> tuple[dict, dict]:
     response.raise_for_status()
     versions = response.json()
     if not versions:
-        raise RuntimeError("У Modrinth немає опублікованих версій цієї збірки.")
+        raise RuntimeError("Modrinth has no published versions for this modpack.")
     version = versions[0]
     files = version.get("files", [])
     pack_file = next(
@@ -58,7 +61,7 @@ def _fetch_latest_pack_version(project_id: str) -> tuple[dict, dict]:
         None,
     )
     if not pack_file or not pack_file.get("url"):
-        raise RuntimeError("Modrinth не надав архів збірки у форматі .mrpack.")
+        raise RuntimeError("Modrinth did not provide a .mrpack archive for this modpack.")
     return version, pack_file
 
 
@@ -76,7 +79,7 @@ def _safe_relative_path(raw_path: str) -> PurePosixPath:
         or any(any(character in part for character in '<>"|?*') or part.endswith((".", " ")) for part in path.parts)
         or any(part.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))} for part in path.parts)
     ):
-        raise ValueError(f"Небезпечний шлях у збірці: {raw_path!r}")
+        raise ValueError(f"Unsafe path in modpack: {raw_path!r}")
     return path
 
 
@@ -85,7 +88,7 @@ def _inside(base: Path, relative: PurePosixPath) -> Path:
     try:
         destination.relative_to(base.resolve())
     except ValueError as exc:
-        raise ValueError("Шлях архіву виходить за межі теки профілю.") from exc
+        raise ValueError("Archive path goes beyond the profile directory.") from exc
     return destination
 
 
@@ -93,23 +96,23 @@ def _read_manifest(archive: zipfile.ZipFile) -> dict:
     try:
         info = archive.getinfo("modrinth.index.json")
     except KeyError as exc:
-        raise ValueError("Архів не містить modrinth.index.json.") from exc
+        raise ValueError("Archive does not contain modrinth.index.json.") from exc
     if info.file_size > 1024 * 1024:
-        raise ValueError("Маніфест збірки перевищує ліміт розміру.")
+        raise ValueError("Modpack manifest exceeds size limit.")
     try:
         manifest = json.loads(archive.read(info).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("Маніфест збірки пошкоджений.") from exc
+        raise ValueError("Modpack manifest is corrupted.") from exc
     if (
         not isinstance(manifest, dict)
         or manifest.get("formatVersion") != 1
         or manifest.get("game") != "minecraft"
         or not isinstance(manifest.get("dependencies"), dict)
     ):
-        raise ValueError("Маніфест не є підтримуваною збіркою Minecraft.")
+        raise ValueError("Manifest is not a supported Minecraft modpack.")
     files = manifest.get("files", [])
     if not isinstance(files, list) or len(files) > MAX_PACK_FILES:
-        raise ValueError("Некоректний або завеликий список файлів збірки.")
+        raise ValueError("Incorrect or too large file list in modpack.")
     return manifest
 
 
@@ -117,10 +120,10 @@ def _ensure_child_directory(parent: Path, name: str) -> Path:
     child = parent / name
     junction_check = getattr(child, "is_junction", None)
     if child.is_symlink() or (callable(junction_check) and junction_check()):
-        raise RuntimeError(f"Відмовлено використовувати посилання в кеші: {child}")
+        raise RuntimeError(f"Refusing to use symlink in cache: {child}")
     if child.exists():
         if not child.is_dir() or child.resolve().parent != parent.resolve():
-            raise RuntimeError(f"Некоректна тека кешу: {child}")
+            raise RuntimeError(f"Incorrect cache directory: {child}")
     else:
         child.mkdir()
     return child
@@ -130,7 +133,7 @@ def _pack_runtime(manifest: dict) -> tuple[str, str, str | None]:
     dependencies = manifest["dependencies"]
     game_version = dependencies.get("minecraft")
     if not isinstance(game_version, str) or not game_version:
-        raise ValueError("У збірці не вказана версія Minecraft.")
+        raise ValueError("Modpack does not specify a Minecraft version.")
     if isinstance(dependencies.get("fabric-loader"), str):
         return game_version, "Fabric", dependencies["fabric-loader"]
     if isinstance(dependencies.get("forge"), str):
@@ -145,10 +148,10 @@ def _pack_runtime(manifest: dict) -> tuple[str, str, str | None]:
 def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
     members = archive.infolist()
     if len(members) > MAX_PACK_FILES:
-        raise ValueError("Архів містить забагато елементів.")
+        raise ValueError("Archive contains too many elements.")
     expanded = sum(member.file_size for member in members)
     if expanded > MAX_EXPANDED_BYTES:
-        raise ValueError("Розпакований архів перевищує ліміт 3 ГБ.")
+        raise ValueError("Unpacked archive exceeds 3 GB limit.")
     seen: set[str] = set()
     copied = 0
     members.sort(key=lambda item: 1 if item.filename.replace("\\", "/").startswith("client-overrides/") else 0)
@@ -158,7 +161,7 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
             continue
         relative = _safe_relative_path(normalized)
         if relative.parts[0] not in {"overrides", "client-overrides"}:
-            raise ValueError("Некоректний шлях overrides у збірці.")
+            raise ValueError("Incorrect overrides path in modpack.")
         output_relative = PurePosixPath(*relative.parts[1:])
         if not output_relative.parts:
             continue
@@ -169,10 +172,10 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
         mode = member.external_attr >> 16
         file_type = stat.S_IFMT(mode)
         if stat.S_ISLNK(mode) or file_type not in {0, stat.S_IFREG}:
-            raise ValueError(f"Збірка містить посилання або спеціальний файл: {member.filename}")
+            raise ValueError(f"Modpack contains a symlink or special file: {member.filename}")
         key = f"{relative.parts[0]}:{output_relative.as_posix().casefold()}"
         if key in seen:
-            raise ValueError(f"Збірка містить повторний шлях: {member.filename}")
+            raise ValueError(f"Modpack contains a duplicate path: {member.filename}")
         seen.add(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(member) as source, target.open("wb") as output:
@@ -187,10 +190,10 @@ def _download_manifest_files(manifest: dict, staging: Path, progress=None) -> in
     seen_paths: set[str] = set()
     for index, file_record in enumerate(files, 1):
         if not isinstance(file_record, dict):
-            raise ValueError("Маніфест містить некоректний запис файлу.")
+            raise ValueError("Manifest contains an invalid file record.")
         environment = file_record.get("env", {}).get("client", "required")
         if not isinstance(environment, str):
-            raise ValueError(f"Некоректне клієнтське середовище файлу: {file_record.get('path')}")
+            raise ValueError(f"Invalid client environment for file: {file_record.get('path')}")
         if environment == "unsupported":
             continue
         raw_path = file_record.get("path")
@@ -199,36 +202,36 @@ def _download_manifest_files(manifest: dict, staging: Path, progress=None) -> in
         if path_key in seen_paths or any(
             path_key.startswith(existing + "/") or existing.startswith(path_key + "/") for existing in seen_paths
         ):
-            raise ValueError(f"Маніфест має повторний або конфліктний шлях: {raw_path}")
+            raise ValueError(f"Manifest has duplicate or conflicting path: {raw_path}")
         seen_paths.add(path_key)
         target = _inside(staging, relative)
         size = file_record.get("fileSize", 0)
         if not isinstance(size, int) or size < 0 or size > MAX_SINGLE_FILE_BYTES:
-            raise ValueError(f"Некоректний розмір файлу збірки: {raw_path}")
+            raise ValueError(f"Invalid modpack file size: {raw_path}")
         total += size
         if total > MAX_TOTAL_DOWNLOAD_BYTES:
-            raise ValueError("Сумарний розмір файлів збірки перевищує ліміт 8 ГБ.")
+            raise ValueError("Total modpack file size exceeds 8 GB limit.")
         urls = file_record.get("downloads", [])
         hashes = file_record.get("hashes", {})
         if not isinstance(hashes, dict) or not any(isinstance(hashes.get(name), str) for name in ("sha512", "sha1")):
-            raise ValueError(f"Для файлу {raw_path} немає підтримуваної контрольної суми.")
+            raise ValueError(f"No supported checksum for file {raw_path}.")
         if not isinstance(urls, list) or not urls:
-            raise ValueError(f"Для файлу {raw_path} немає URL завантаження.")
+            raise ValueError(f"No download URLs for file {raw_path}.")
         if any(not isinstance(url, str) for url in urls):
-            raise ValueError(f"Маніфест має некоректну адресу для {raw_path}.")
+            raise ValueError(f"Manifest has invalid address for {raw_path}.")
         target.parent.mkdir(parents=True, exist_ok=True)
         last_error = None
         found_url = False
         for url in urls:
             parsed = urlparse(url)
             if parsed.scheme != "https" or not parsed.hostname:
-                last_error = ValueError("дозволені лише HTTPS URL")
+                last_error = ValueError("only HTTPS URLs are allowed")
                 continue
             try:
                 byte_progress = None
                 if progress:
                     byte_progress = lambda current, total, filename=Path(raw_path).name: progress(
-                        f"Завантаження {filename}", current, total or size,
+                        f"Downloading {filename}", current, total or size,
                     )
                 download_file(
                     url,
@@ -239,7 +242,7 @@ def _download_manifest_files(manifest: dict, staging: Path, progress=None) -> in
                 )
                 if target.stat().st_size != size:
                     target.unlink(missing_ok=True)
-                    raise ValueError(f"Фактичний розмір не збігається з маніфестом: {raw_path}")
+                    raise ValueError(f"Actual size does not match manifest: {raw_path}")
                 last_error = None
                 found_url = True
                 break
@@ -247,15 +250,15 @@ def _download_manifest_files(manifest: dict, staging: Path, progress=None) -> in
                 target.unlink(missing_ok=True)
                 last_error = exc
         if not found_url:
-            raise RuntimeError(f"Не вдалося безпечно завантажити {raw_path}: {last_error}")
+            raise RuntimeError(f"Failed to safely download {raw_path}: {last_error}")
         if progress:
-            progress(f"Завантаження файлів збірки ({index}/{len(files)})", index, len(files))
+            progress(f"Downloading pack files ({index}/{len(files)})", index, len(files))
     return total
 
 
 def _install_archive(archive_path: Path, root: Path, project_id: str, version_id: str, pack_name: str, progress=None) -> dict:
     if not archive_path.is_file() or archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise ValueError("Архів .mrpack відсутній або перевищує ліміт 1 ГБ.")
+        raise ValueError(".mrpack archive is missing or exceeds 1 GB limit.")
     root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive_path) as archive:
         manifest = _read_manifest(archive)
@@ -265,9 +268,9 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
         instance_manager.ensure_pack_id_available(root, profile_id)
         profile_dir = launcher_core.profile_directory(root, profile_id)
         if profile_dir.exists():
-            raise FileExistsError(f"Тека інстансу вже існує: {profile_dir.name}")
+            raise FileExistsError(f"Instance directory already exists: {profile_dir.name}")
         if progress:
-            progress(f"Встановлення Minecraft {game_version} ({loader})", 0, 0)
+            progress(f"Installing Minecraft {game_version} ({loader})", 0, 0)
         runtime_profile = launcher_core.install_profile(
             game_version,
             loader,
@@ -280,7 +283,7 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
         registered = False
         try:
             if progress:
-                progress("Перевірка файлів збірки", 0, max(1, len(manifest.get("files", []))))
+                progress("Verifying pack files", 0, max(1, len(manifest.get("files", []))))
             _download_manifest_files(manifest, staging, progress)
             _extract_overrides(archive, staging)
             staging.replace(profile_dir)
@@ -315,19 +318,20 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
 
 
 def install_modpack(project_id: str, game_dir: str | Path, progress=None) -> dict:
+    logger.info("Installing modpack: project=%s game_dir=%s", project_id, game_dir)
     if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
-        raise ValueError("Некоректний ідентифікатор Modrinth.")
+        raise ValueError("Invalid Modrinth identifier.")
     root = Path(game_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     pack_version, pack_file = _fetch_latest_pack_version(project_id)
     version_id = str(pack_version.get("id", ""))
     pack_name = str(pack_version.get("name") or pack_version.get("version_number") or project_id)[:120]
     if not version_id:
-        raise ValueError("Modrinth не повернув ідентифікатор версії збірки.")
+        raise ValueError("Modrinth did not return a modpack version identifier.")
     if not isinstance(pack_file.get("hashes"), dict) or not any(
         isinstance(pack_file["hashes"].get(name), str) for name in ("sha512", "sha1")
     ):
-        raise ValueError("Архів збірки не має контрольної суми, завантаження відхилено.")
+        raise ValueError("Modpack archive has no checksum; download rejected.")
     cache_root = _ensure_child_directory(root, "cache")
     cache_dir = _ensure_child_directory(cache_root, "neolauncher")
     with tempfile.TemporaryDirectory(prefix="pack-", dir=cache_dir) as temp_dir:
@@ -340,9 +344,10 @@ def install_modpack(project_id: str, game_dir: str | Path, progress=None) -> dic
 
 
 def install_local_modpack(archive_path: str | Path, game_dir: str | Path, progress=None) -> dict:
+    logger.info("Installing local modpack: archive=%s game_dir=%s", archive_path, game_dir)
     source = Path(archive_path).expanduser().resolve()
     if source.suffix.lower() != ".mrpack" or not source.is_file() or source.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise ValueError("Вибери наявний .mrpack архів розміром до 1 ГБ.")
+        raise ValueError("Select an existing .mrpack archive up to 1 GB.")
     import hashlib
 
     digest = hashlib.sha256()

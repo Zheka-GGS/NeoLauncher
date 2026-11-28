@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import uuid
@@ -11,10 +12,13 @@ from pathlib import Path
 import launcher_core
 
 
+logger = logging.getLogger("instance_manager")
+
+
 def _slug(value: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-_")[:70]
     if not slug:
-        raise ValueError("Назва інстансу не містить допустимих символів.")
+        raise ValueError("Instance name contains no valid characters.")
     return slug
 
 
@@ -30,19 +34,19 @@ def _read_registry(game_dir: str | Path) -> list[dict]:
     path = registry_path(game_dir)
     junction_check = getattr(path, "is_junction", None)
     if path.is_symlink() or (callable(junction_check) and junction_check()):
-        raise RuntimeError("Файл реєстру NeoLauncher не може бути посиланням.")
+        raise RuntimeError("NeoLauncher instance registry file cannot be a symlink.")
     if not path.exists():
         return []
     if path.stat().st_size > 4 * 1024 * 1024:
-        raise RuntimeError("Реєстр інстансів NeoLauncher перевищує безпечний ліміт 4 МБ.")
+        raise RuntimeError("NeoLauncher instance registry exceeds safe 4 MB limit.")
     try:
         records = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Не вдалося прочитати реєстр інстансів: {exc}") from exc
+        raise RuntimeError(f"Failed to read NeoLauncher instance registry: {exc}") from exc
     if not isinstance(records, list):
-        raise RuntimeError("Реєстр NeoLauncher має неочікуваний формат.")
+        raise RuntimeError("NeoLauncher registry has unexpected format.")
     if len(records) > 5000:
-        raise RuntimeError("У реєстрі забагато профілів NeoLauncher.")
+        raise RuntimeError("Too many NeoLauncher profiles in registry.")
     return [
         record for record in records
         if isinstance(record, dict)
@@ -109,7 +113,7 @@ def register_pack(
     instance_id = pack_instance_id(project_id, pack_version)
     records = _read_registry(game_dir)
     if any(record.get("id") == instance_id for record in records):
-        raise FileExistsError(f"Збірка {name} цієї версії вже встановлена.")
+        raise FileExistsError(f"Modpack {name} of this version is already installed.")
     profile = {
         "id": instance_id,
         "name": str(name)[:120],
@@ -126,7 +130,7 @@ def register_pack(
 
 def ensure_pack_id_available(game_dir: str | Path, instance_id: str) -> None:
     if any(record.get("id") == instance_id for record in _read_registry(game_dir)):
-        raise FileExistsError("Ця збірка вже є в реєстрі. Спершу видали пошкоджений інстанс.")
+        raise FileExistsError("This modpack is already in the registry. First delete the corrupted instance.")
 
 
 def discard_unregistered_instance(game_dir: str | Path, instance_id: str) -> int:
@@ -149,7 +153,7 @@ def _safe_directory_size(directory: Path) -> int:
     total = 0
     for path in directory.rglob("*"):
         if _is_link_or_junction(path):
-            raise RuntimeError("Очищення зупинено: профіль містить символічне посилання або junction.")
+            raise RuntimeError("Cleanup stopped: profile contains a symlink or junction.")
         if path.is_file():
             try:
                 total += path.stat().st_size
@@ -163,11 +167,11 @@ def _remove_owned_directory(root: Path, directory: Path, expected_parent: Path) 
     expected_parent = expected_parent.resolve()
     candidate = directory.absolute()
     if expected_parent != root and root not in expected_parent.parents:
-        raise ValueError("Відмовлено працювати з текою поза коренем Minecraft.")
+        raise ValueError("Refusing to work outside Minecraft root.")
     if candidate.parent.resolve() != expected_parent or candidate == root:
-        raise ValueError("Відмовлено видаляти шлях поза текою керованого профілю.")
+        raise ValueError("Refusing to delete a path outside the managed profile directory.")
     if _is_link_or_junction(candidate):
-        raise RuntimeError("Відмовлено видаляти символічне посилання або junction.")
+        raise RuntimeError("Refusing to delete a symlink or junction.")
     if not candidate.exists():
         return 0
     size = _safe_directory_size(candidate)
@@ -176,21 +180,22 @@ def _remove_owned_directory(root: Path, directory: Path, expected_parent: Path) 
 
 
 def remove_profile(game_dir: str | Path, profile_id: str) -> int:
+    logger.info("Removing profile: game_dir=%s profile_id=%s", game_dir, profile_id)
     root = Path(game_dir).expanduser().resolve()
     matches = [profile for profile in list_profiles(root) if profile["id"] == profile_id]
     if not matches:
-        raise ValueError("Профіль більше не встановлений або не належить NeoLauncher.")
+        raise ValueError("Profile is no longer installed or does not belong to NeoLauncher.")
     profile = matches[0]
     records = _read_registry(root)
     if profile["kind"] == "version" and any(record.get("version") == profile["version"] for record in records):
-        raise ValueError("Ця версія потрібна встановленій збірці. Спершу видаліть збірку, що її використовує.")
+        raise ValueError("This version is needed by an installed modpack. First delete the modpack using it.")
     if profile["kind"] == "version":
         dependents = [
             other for other in launcher_core.installed_versions(root)
             if other != profile["version"] and launcher_core.profile_details(root, other)[0] == profile["version"]
         ]
         if dependents:
-            raise ValueError(f"Версію використовує інший профіль: {', '.join(dependents)}. Його файли не видалено.")
+            raise ValueError(f"Version is used by another profile: {', '.join(dependents)}. Its files were not deleted.")
     profiles_root = root / "profiles"
     instance_dir = profile_directory(root, profile)
     freed = _remove_owned_directory(root, instance_dir, profiles_root)
@@ -220,4 +225,56 @@ def clean_instance_data(game_dir: str | Path, profile: dict) -> int:
         target = instance_dir / name
         if target.is_dir():
             total += _remove_owned_directory(root, target, instance_dir)
+    return total
+
+
+def get_directory_size(path: Path) -> int:
+    total = 0
+    if path.is_dir():
+        for item in path.rglob("*"):
+            if item.is_file() and not item.is_symlink():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def get_storage_info(game_dir: str | Path) -> dict:
+    root = Path(game_dir).expanduser().resolve()
+    info = {
+        "game_dir": str(root),
+        "game_dir_size": 0,
+        "cache_size": 0,
+        "profiles_count": 0,
+        "modpacks_count": 0,
+    }
+    try:
+        info["game_dir_size"] = get_directory_size(root)
+    except OSError:
+        pass
+    try:
+        cache_dir = root / "cache" / "neolauncher"
+        info["cache_size"] = get_directory_size(cache_dir)
+    except OSError:
+        pass
+    try:
+        profiles = list_profiles(root)
+        info["profiles_count"] = len(profiles)
+        info["modpacks_count"] = sum(1 for p in profiles if p.get("kind") == "modpack")
+    except OSError:
+        pass
+    return info
+
+
+def clean_all_instance_temp(game_dir: str | Path) -> int:
+    root = Path(game_dir).expanduser().resolve()
+    total = 0
+    try:
+        profiles = list_profiles(root)
+    except OSError:
+        return 0
+    for profile in profiles:
+        total += clean_instance_data(root, profile)
+    total += clean_download_cache(root)
     return total

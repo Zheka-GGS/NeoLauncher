@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import uuid
@@ -13,18 +14,21 @@ from PIL import Image, ImageDraw
 from mod_manager import API, USER_AGENT, download_file, hashes_match, mods_directory
 
 
+logger = logging.getLogger("skin_manager")
+
+
 def validate_skin(source: str | Path) -> tuple[int, int]:
     try:
         with Image.open(source) as image:
             if image.format != "PNG":
-                raise ValueError("Файл скіна має бути PNG.")
+                raise ValueError("Skin file must be PNG.")
             if image.size not in {(64, 64), (64, 32)}:
-                raise ValueError("Розмір скіна має бути 64x64 або 64x32 пікселі.")
+                raise ValueError("Skin size must be 64x64 or 64x32 pixels.")
             size = image.size
             image.verify()
             return size
     except (OSError, Image.DecompressionBombError) as exc:
-        raise ValueError(f"Не вдалося прочитати PNG скіна: {exc}") from exc
+        raise ValueError(f"Failed to read PNG skin: {exc}") from exc
 
 
 def make_preview(source: str | Path, size: int = 160) -> Image.Image:
@@ -60,14 +64,16 @@ def configure_skin(
     game_version: str,
     loader: str,
 ) -> Path:
+    logger.info("Configuring skin: source=%s username=%s model=%s game_dir=%s version=%s loader=%s",
+                source, username, model, game_dir, game_version, loader)
     import requests
 
     if model not in {"Classic", "Slim"}:
-        raise ValueError("Невідома модель скіна.")
+        raise ValueError("Unknown skin model.")
     if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
-        raise ValueError("Нік для скіна має містити 3–16 латинських символів, цифр або _. ")
+        raise ValueError("Skin username must contain 3–16 Latin letters, digits, or _.")
     if loader not in {"Fabric", "Forge"}:
-        raise RuntimeError("CustomSkinLoader потребує профіль Fabric або Forge. Спочатку встановіть та виберіть такий профіль.")
+        raise RuntimeError("CustomSkinLoader requires a Fabric or Forge profile. First install and select such a profile.")
     validate_skin(source)
     root = Path(game_dir).expanduser().resolve()
     mods_dir = mods_directory(root)
@@ -84,17 +90,17 @@ def configure_skin(
     versions_response.raise_for_status()
     versions = versions_response.json()
     if not versions:
-        raise RuntimeError(f"CustomSkinLoader не має сумісної версії для {loader} та Minecraft {game_version}.")
+        raise RuntimeError(f"CustomSkinLoader has no compatible version for {loader} and Minecraft {game_version}.")
     version_files = versions[0].get("files", [])
     mod_file = next((item for item in version_files if item.get("primary")), version_files[0] if version_files else None)
     if not mod_file or not mod_file.get("url"):
-        raise RuntimeError("Modrinth не повернув файл CustomSkinLoader.")
+        raise RuntimeError("Modrinth did not return a CustomSkinLoader file.")
     mod_filename = Path(mod_file["url"].split("?")[0]).name
     if not mod_filename.lower().endswith(".jar"):
-        raise RuntimeError("Modrinth повернув файл CustomSkinLoader, який не є JAR-модом.")
+        raise RuntimeError("Modrinth returned a CustomSkinLoader file that is not a JAR mod.")
     mod_path = mods_dir / mod_filename
     if mod_path.exists() and (mod_path.is_symlink() or not hashes_match(mod_path, mod_file.get("hashes", {}))):
-        raise RuntimeError("Наявний файл CustomSkinLoader пошкоджений або є символічним посиланням. Видали його вручну й повтори.")
+        raise RuntimeError("Existing CustomSkinLoader file is corrupted or is a symlink. Delete it manually and retry.")
     if not mod_path.exists():
         download_file(mod_file["url"], mod_path, mod_file.get("hashes"))
 
@@ -103,7 +109,7 @@ def configure_skin(
     skins_dir = _ensure_child_directory(local_dir, "skins")
     skin_path = skins_dir / f"{username}.png"
     if skin_path.is_symlink():
-        raise RuntimeError("Цільовий файл скіна є символічним посиланням.")
+        raise RuntimeError("Target skin file is a symlink.")
     skin_temporary = skins_dir / f".{username}.{uuid.uuid4().hex}.tmp"
     try:
         shutil.copyfile(source, skin_temporary)
@@ -113,19 +119,19 @@ def configure_skin(
 
     config_path = csl_dir / "CustomSkinLoader.json"
     if config_path.is_symlink():
-        raise RuntimeError("Конфігурація CustomSkinLoader є символічним посиланням.")
+        raise RuntimeError("CustomSkinLoader configuration is a symlink.")
     if config_path.exists():
         try:
             config = json.loads(config_path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Не вдалося прочитати конфігурацію CustomSkinLoader: {exc}") from exc
+            raise RuntimeError(f"Failed to read CustomSkinLoader configuration: {exc}") from exc
         if not isinstance(config, dict):
-            raise RuntimeError("Конфігурація CustomSkinLoader має невірний формат JSON.")
+            raise RuntimeError("CustomSkinLoader configuration has invalid JSON format.")
     else:
         config = {"enable": True, "loadlist": []}
     loadlist = config.setdefault("loadlist", [])
     if not isinstance(loadlist, list):
-        raise RuntimeError("Поле loadlist у CustomSkinLoader.json має бути списком.")
+        raise RuntimeError("The loadlist field in CustomSkinLoader.json must be a list.")
     loadlist = [
         entry for entry in loadlist
         if not (isinstance(entry, dict) and entry.get("name") in {"PyCraftLocalSkin", "NeoLauncherLocalSkin"})
@@ -153,10 +159,10 @@ def _ensure_child_directory(parent: Path, name: str) -> Path:
     child = parent / name
     junction_check = getattr(child, "is_junction", None)
     if child.is_symlink() or (callable(junction_check) and junction_check()):
-        raise RuntimeError(f"Відмовлено використовувати символічну теку: {child}")
+        raise RuntimeError(f"Refusing to use symlink directory: {child}")
     if child.exists():
         if not child.is_dir() or child.resolve().parent != parent.resolve():
-            raise RuntimeError(f"Небезпечна або некоректна тека: {child}")
+            raise RuntimeError(f"Unsafe or incorrect directory: {child}")
     else:
         child.mkdir()
     return child
