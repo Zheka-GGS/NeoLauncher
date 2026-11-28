@@ -1,0 +1,257 @@
+"""Modrinth search, download, and local mod file management."""
+
+from __future__ import annotations
+
+import json
+import hashlib
+import io
+import ipaddress
+import re
+import uuid
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlparse
+
+import requests
+from PIL import Image, UnidentifiedImageError
+
+
+API = "https://api.modrinth.com/v2"
+USER_AGENT = "NeoLauncher/1.0 (Minecraft launcher)"
+
+
+def _validate_https_url(url: str) -> None:
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not hostname:
+        raise ValueError("Завантаження дозволене лише з HTTPS-адрес.")
+    if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith((".localhost", ".local")):
+        raise ValueError("Заборонено завантажувати файли з локальних адрес.")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return
+    if not address.is_global:
+        raise ValueError("Заборонено завантажувати файли з приватних або службових IP-адрес.")
+
+
+def mods_directory(game_dir: str | Path, create: bool = True) -> Path:
+    root = Path(game_dir).expanduser().resolve()
+    path = root / "mods"
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    junction_check = getattr(path, "is_junction", None)
+    if path.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Тека mods є посиланням поза активним інстансом.")
+    if path.exists():
+        if path.resolve().parent != root:
+            raise ValueError("Тека mods є посиланням поза активним інстансом.")
+    return path
+
+
+def download_file(
+    url: str,
+    destination: str | Path,
+    expected_hashes: dict | None = None,
+    max_bytes: int = 512 * 1024 * 1024,
+    progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    _validate_https_url(url)
+    target = Path(destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+    expected_hashes = {str(name).lower(): value for name, value in (expected_hashes or {}).items()}
+    digests = {
+        name.lower(): hashlib.new(name.lower())
+        for name in expected_hashes
+        if name.lower() in hashlib.algorithms_available
+    }
+    total_bytes = 0
+    try:
+        with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=(15, 90)) as response:
+            response.raise_for_status()
+            _validate_https_url(response.url)
+            try:
+                content_length = int(response.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = 0
+            if content_length > max_bytes:
+                raise RuntimeError(f"Файл перевищує дозволений розмір {max_bytes // (1024 * 1024)} МБ.")
+            if progress:
+                progress(0, content_length)
+            with temporary.open("wb") as output:
+                for chunk in response.iter_content(1024 * 128):
+                    if chunk:
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise RuntimeError(f"Файл перевищує дозволений розмір {max_bytes // (1024 * 1024)} МБ.")
+                        output.write(chunk)
+                        for digest in digests.values():
+                            digest.update(chunk)
+                        if progress:
+                            progress(total_bytes, content_length)
+        for name, digest in digests.items():
+            if digest.hexdigest().lower() != str(expected_hashes[name]).lower():
+                raise RuntimeError(f"Перевірка контрольної суми {name.upper()} не пройдена для {target.name}.")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def hashes_match(path: str | Path, expected_hashes: dict) -> bool:
+    if not isinstance(expected_hashes, dict):
+        return False
+    supported = {
+        str(name).lower(): str(value).lower()
+        for name, value in expected_hashes.items()
+        if str(name).lower() in {"sha1", "sha512"} and isinstance(value, str)
+    }
+    if not supported:
+        return False
+    digests = {name: hashlib.new(name) for name in supported}
+    try:
+        with Path(path).open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                for digest in digests.values():
+                    digest.update(chunk)
+    except OSError:
+        return False
+    return all(digests[name].hexdigest().lower() == checksum for name, checksum in supported.items())
+
+
+def search_mods(query: str, game_version: str, loader: str, limit: int = 20) -> list[dict]:
+    loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
+    if loader not in loader_ids:
+        raise ValueError("Виберіть підтримуваний модлоадер.")
+    facets = [[f"versions:{game_version}"], [f"categories:{loader.lower()}"]]
+    response = requests.get(
+        f"{API}/search",
+        params={"query": query.strip(), "facets": json.dumps(facets), "limit": limit},
+        headers={"User-Agent": USER_AGENT},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json().get("hits", [])
+
+
+def fetch_project_icon(url: str) -> bytes:
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (hostname == "modrinth.com" or hostname.endswith(".modrinth.com")):
+        raise ValueError("Іконка має надходити із захищеного домену Modrinth.")
+    with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=(8, 15)) as response:
+        response.raise_for_status()
+        final = urlparse(response.url)
+        final_host = (final.hostname or "").lower()
+        if final.scheme != "https" or not (final_host == "modrinth.com" or final_host.endswith(".modrinth.com")):
+            raise ValueError("Modrinth перенаправив запит зображення на сторонній домен.")
+        data = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            if chunk:
+                data.extend(chunk)
+                if len(data) > 5 * 1024 * 1024:
+                    raise ValueError("Зображення перевищує ліміт 5 МБ.")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in {"PNG", "JPEG", "WEBP", "GIF"} or max(image.size) > 4096:
+                raise ValueError("Формат або розмір зображення не підтримується.")
+            image.seek(0)
+            normalized = image.convert("RGBA")
+            output = io.BytesIO()
+            normalized.thumbnail((256, 256), Image.Resampling.LANCZOS)
+            normalized.save(output, format="PNG")
+            return output.getvalue()
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"Не вдалося безпечно прочитати обкладинку: {exc}") from exc
+
+
+def install_mod(
+    project_id: str,
+    game_version: str,
+    loader: str,
+    game_dir: str | Path,
+    progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
+        raise ValueError("Некоректний ідентифікатор мода Modrinth.")
+    loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
+    if loader not in loader_ids:
+        raise ValueError("Моди доступні лише для модифікованих профілів.")
+    response = requests.get(
+        f"{API}/project/{project_id}/version",
+        params={
+            "game_versions": json.dumps([game_version]),
+            "loaders": json.dumps([loader_ids[loader]]),
+        },
+        headers={"User-Agent": USER_AGENT},
+        timeout=20,
+    )
+    response.raise_for_status()
+    versions = response.json()
+    if not versions:
+        raise RuntimeError("Modrinth не має файлу цього мода для вибраної версії та завантажувача.")
+    files = versions[0].get("files", [])
+    file_info = next((item for item in files if item.get("primary")), files[0] if files else None)
+    if not file_info or not file_info.get("url"):
+        raise RuntimeError("Modrinth не надав файл для завантаження.")
+    hashes = file_info.get("hashes", {})
+    if not isinstance(hashes, dict) or not any(isinstance(hashes.get(name), str) for name in ("sha512", "sha1")):
+        raise RuntimeError("Файл мода не має SHA-1/SHA-512 контрольної суми; встановлення відхилено.")
+    filename = Path(urlparse(file_info["url"]).path).name
+    if not filename.lower().endswith(".jar"):
+        raise RuntimeError("Modrinth повернув файл, який не є JAR-модом.")
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename)
+    destination = mods_directory(game_dir) / filename
+    if destination.exists():
+        if destination.is_symlink() or destination.resolve().parent != destination.parent.resolve():
+            raise ValueError("Наявний файл мода є символічним посиланням або виходить за межі інстансу.")
+        if hashes_match(destination, hashes):
+            return destination
+        destination.unlink()
+    return download_file(file_info["url"], destination, hashes, progress=progress)
+
+
+def list_mods(game_dir: str | Path) -> list[Path]:
+    directory = mods_directory(game_dir, create=False)
+    if not directory.is_dir():
+        return []
+    return sorted(
+        (
+            path for path in directory.iterdir()
+            if not path.is_symlink()
+            and path.is_file()
+            and (path.suffix.lower() == ".jar" or path.name.lower().endswith(".jar.disabled"))
+        ),
+        key=lambda path: path.name.lower(),
+    )
+
+
+def _validate_mod_path(path: str | Path, game_dir: str | Path | None = None) -> Path:
+    raw_source = Path(path).expanduser()
+    junction_check = getattr(raw_source, "is_junction", None)
+    if raw_source.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Керування символічними посиланнями в mods заборонено.")
+    source = raw_source.resolve()
+    if source.parent.name.lower() != "mods" or not source.is_file():
+        raise ValueError("Можна керувати лише файлами з папки mods.")
+    if game_dir is not None:
+        expected = (Path(game_dir).expanduser().resolve() / "mods").resolve()
+        if source.parent != expected:
+            raise ValueError("Мод не належить активному інстансу.")
+    if source.suffix.lower() != ".jar" and not source.name.lower().endswith(".jar.disabled"):
+        raise ValueError("Непідтримуваний файл мода.")
+    return source
+
+
+def toggle_mod(path: str | Path, game_dir: str | Path | None = None) -> Path:
+    source = _validate_mod_path(path, game_dir)
+    destination = source.with_name(source.name[:-9]) if source.name.lower().endswith(".jar.disabled") else source.with_name(source.name + ".disabled")
+    if destination.exists():
+        raise FileExistsError(f"Файл вже існує: {destination.name}")
+    source.rename(destination)
+    return destination
+
+
+def delete_mod(path: str | Path, game_dir: str | Path | None = None) -> None:
+    _validate_mod_path(path, game_dir).unlink()
