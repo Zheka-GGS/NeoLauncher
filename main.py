@@ -7,10 +7,13 @@ import traceback
 from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QIcon, QPixmap
 
 from gui import NeoLauncherApp
 
 LOG_FILE = Path(__file__).resolve().parent / "neolauncher.log"
+
+APP_ICON = Path(__file__).resolve().parent / "icons" / "program_icon" / "sga_n.png"
 
 
 def _setup_logging() -> None:
@@ -40,6 +43,10 @@ def main() -> None:
     try:
         app = QApplication(sys.argv)
         app.setStyle("Fusion")
+
+        if APP_ICON.exists():
+            app.setWindowIcon(QIcon(str(APP_ICON)))
+
         window = NeoLauncherApp()
         window.show()
         logging.info("Main window shown")

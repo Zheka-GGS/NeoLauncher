@@ -123,15 +123,15 @@ def hashes_match(path: str | Path, expected_hashes: dict) -> bool:
     return all(digests[name].hexdigest().lower() == checksum for name, checksum in supported.items())
 
 
-def search_mods(query: str, game_version: str, loader: str, limit: int = 20) -> list[dict]:
-    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s", query, game_version, loader, limit)
+def search_mods(query: str, game_version: str, loader: str, limit: int = 20, offset: int = 0) -> list[dict]:
+    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s", query, game_version, loader, limit, offset)
     loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
     if loader not in loader_ids:
         raise ValueError("Choose a supported mod loader.")
     facets = [[f"versions:{game_version}"], [f"categories:{loader.lower()}"]]
     response = requests.get(
         f"{API}/search",
-        params={"query": query.strip(), "facets": json.dumps(facets), "limit": limit},
+        params={"query": query.strip(), "facets": json.dumps(facets), "limit": limit, "offset": offset},
         headers={"User-Agent": USER_AGENT},
         timeout=20,
     )
