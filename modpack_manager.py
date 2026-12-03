@@ -29,19 +29,24 @@ MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_TOTAL_DOWNLOAD_BYTES = 8 * 1024 * 1024 * 1024
 
 
-def search_modpacks(query: str, limit: int = 20) -> list[dict]:
+def search_modpacks(query: str, limit: int = 20, index: str = "relevance", offset: int = 0) -> list[dict]:
+    if index not in {"relevance", "downloads", "follows", "newest", "updated"}:
+        index = "relevance"
     response = requests.get(
         f"{API}/search",
         params={
             "query": query.strip(),
             "facets": json.dumps([["project_type:modpack"]]),
             "limit": min(max(limit, 1), 50),
+            "index": index,
+            "offset": max(offset, 0),
         },
         headers={"User-Agent": USER_AGENT},
         timeout=20,
     )
     response.raise_for_status()
-    return response.json().get("hits", [])
+    hits = response.json().get("hits", [])
+    return [hit for hit in hits if isinstance(hit, dict) and int(hit.get("downloads", 0)) > 0]
 
 
 def _fetch_latest_pack_version(project_id: str) -> tuple[dict, dict]:

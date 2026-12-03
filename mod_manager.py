@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 import requests
 from PIL import Image, UnidentifiedImageError
 
+import paths
+
 
 logger = logging.getLogger("mod_manager")
 
@@ -123,20 +125,102 @@ def hashes_match(path: str | Path, expected_hashes: dict) -> bool:
     return all(digests[name].hexdigest().lower() == checksum for name, checksum in supported.items())
 
 
-def search_mods(query: str, game_version: str, loader: str, limit: int = 20, offset: int = 0) -> list[dict]:
-    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s", query, game_version, loader, limit, offset)
+def search_mods(query: str, game_version: str, loader: str, limit: int = 20, offset: int = 0,
+                category: str | None = None, index: str = "relevance") -> list[dict]:
+    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s category=%s index=%s",
+                query, game_version, loader, limit, offset, category, index)
     loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
     if loader not in loader_ids:
         raise ValueError("Choose a supported mod loader.")
     facets = [[f"versions:{game_version}"], [f"categories:{loader.lower()}"]]
+    if category and category != "All":
+        facets.append([f"categories:{category.lower()}"])
+    if index not in {"relevance", "downloads", "follows", "newest", "updated"}:
+        index = "relevance"
     response = requests.get(
         f"{API}/search",
-        params={"query": query.strip(), "facets": json.dumps(facets), "limit": limit, "offset": offset},
+        params={
+            "query": query.strip(),
+            "facets": json.dumps(facets),
+            "limit": limit,
+            "offset": offset,
+            "index": index,
+        },
         headers={"User-Agent": USER_AGENT},
         timeout=20,
     )
     response.raise_for_status()
-    return response.json().get("hits", [])
+    hits = response.json().get("hits", [])
+    return [hit for hit in hits if isinstance(hit, dict) and int(hit.get("downloads", 0)) > 0]
+
+
+def fetch_project(project_id: str) -> dict:
+    """Fetch full project details (title, description, icon, downloads, categories)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
+        raise ValueError("Invalid Modrinth project identifier.")
+    response = requests.get(
+        f"{API}/project/{project_id}",
+        headers={"User-Agent": USER_AGENT},
+        timeout=20,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("Unexpected Modrinth project response.")
+    return data
+
+
+def fetch_project_versions(project_id: str, game_version: str | None = None,
+                           loader: str | None = None) -> list[dict]:
+    """Fetch published versions of a project, optionally filtered by version/loader."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
+        raise ValueError("Invalid Modrinth project identifier.")
+    params = {}
+    if game_version:
+        params["game_versions"] = json.dumps([game_version])
+    if loader:
+        loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
+        if loader in loader_ids:
+            params["loaders"] = json.dumps([loader_ids[loader]])
+    response = requests.get(
+        f"{API}/project/{project_id}/version",
+        params=params,
+        headers={"User-Agent": USER_AGENT},
+        timeout=20,
+    )
+    response.raise_for_status()
+    versions = response.json()
+    return versions if isinstance(versions, list) else []
+
+
+ICON_CACHE_DIR = paths.writable_dir() / "cache" / "neolauncher" / "icons"
+
+
+def cached_icon_path(project_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", project_id)[:64]
+    return ICON_CACHE_DIR / f"{safe}.png"
+
+
+def fetch_project_icon_cached(project_id: str, url: str) -> bytes:
+    """Fetch a project icon with on-disk caching (returns PNG bytes)."""
+    target = cached_icon_path(project_id)
+    junction_check = getattr(target, "is_junction", None)
+    if target.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Icon cache entry is a symlink.")
+    if target.is_file() and target.stat().st_size > 0:
+        try:
+            return target.read_bytes()
+        except OSError:
+            pass
+    data = fetch_project_icon(url)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        temporary.write_bytes(data)
+        temporary.replace(target)
+    except OSError as exc:
+        logger.warning("Failed to cache icon %s: %s", project_id, exc)
+    return data
 
 
 def fetch_project_icon(url: str) -> bytes:

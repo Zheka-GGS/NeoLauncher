@@ -1,64 +1,83 @@
 # NeoLauncher
 
-NeoLauncher — лаунчер для Minecraft с оформлением в стиле измерения Края (End). Работает без лицензионного аккаунта (оффлайн-профиль), поддерживает моды, модпаки, скины и автоматическую установку Java.
+NeoLauncher is a Minecraft launcher with a modern dark interface inspired by popular mod catalog websites (Modrinth, Tracker) and modern launchers. It works without a license account (offline profile) and supports mods, modpacks, skins and automatic Java installation.
 
-## Возможности
+## Interface
 
-- Установка версий Minecraft (Vanilla, Fabric, Forge, NeoForge, Quilt)
-- Создание и управление профилями (каждый со своими модами и миром)
-- Оффлайн-режим: свой ник и стабильный оффлайн UUID
-- Каталог модов с Modrinth (поиск, установка, включение/выключение, удаление)
-- Установка модпаков в формате .mrpack (с проверкой контрольных сумм)
-- Смена скина (PNG 64x64 или 64x32), предосмотр текстуры и головы
-- Менеджер Java: автоматическая загрузка Java 17/21 через Adoptium или свой путь к java.exe
-- Проверка обновлений самого лаунчера на GitHub
-- Безопасность: только HTTPS, проверка SHA-1/SHA-512, защита от посторонних ссылок в архивах
+- **Website-style layout:** left sidebar with logo and menu (icons + labels, active item with accent bar), account card with skin at the bottom of the sidebar.
+- Top header with breadcrumbs (NeoLauncher / current page), dynamic title and status pill.
+- Content in web containers with padding, card grids, hero section, quick actions.
+- Single dark theme (End edition) with a global QSS stylesheet: hover states, modern scrollbars, instant console toggle.
+- Animated splash screen while the launcher boots.
+- Mod icons are cached in memory only (nothing is written to disk).
 
-## Что нужно
+## Features
 
-- Python 3.10 или новее
-- Windows (основная цель, но код кроссплатформенный)
+- Minecraft installation (Vanilla, Fabric, Forge, NeoForge, Quilt)
+- **Profiles (KLauncher-style):** skin preview (head + texture), Classic/Slim model, profile renaming, loader filters, account and username management, storage info
+- Offline mode: custom nickname and stable offline UUID
+- Mod catalog from Modrinth (search, server-side category filtering, infinite scroll)
+- Modpack installation in .mrpack format (with checksum verification)
+- **Mod/Modpack detail page inside the launcher** (TLauncher-style): description, gallery, versions, install button — click any card
+- Java manager: automatic Java 17/21 download via Adoptium
+- Launcher self-update check on GitHub
+- **Achievement system with real conditions:** 22 achievements, 4 tiers (bronze/silver/gold/diamond), progress bars; impossible to get for free — only through stats (launches, hours played, installed mods, skins, Java, loaders, active days)
+- Asynchronous work: network requests (versions, icons) never block the UI; micro-freezes eliminated
+- Clean install (Reinstall) and junk cleanup (logs/crashes/screenshots, cache, .part/.tmp/.staging)
+- Security: HTTPS only, SHA-1/SHA-512 verification, protection against external links in archives, symlink/junction validation
 
-## Установка
+## Requirements
 
-1. Скачайте файлы проекта в одну папку.
-2. Установите зависимости:
+- Python 3.10 or newer
+- Windows (primary target, but the code is cross-platform)
+
+## Installation
+
+1. Download the project files into one folder.
+2. Install dependencies:
 
 ```
 pip install -r requirements.txt
 ```
 
-3. Запустите лаунчер:
+3. Start the launcher:
 
 ```
 python main.py
 ```
 
-## Как пользоваться
+## Usage
 
-- **Главная** — выбор профиля и кнопка Play.
-- **Профили** — создать новый профиль (выбрать версию, загрузчик, имя), просмотреть установленные, удалить или очистить временные файлы.
-- **Моды** — поиск модов на Modrinth по версии и загрузчику, установка в выбранный профиль, управление уже установленными модами.
-- **Модпаки** — поиск и установка готовых сборок .mrpack, импорт своего файла.
-- **Java** — установить Java 17 или 21 автоматически, либо указать путь к своему java.exe.
-- **Обновления** — проверить наличие новой версии NeoLauncher на GitHub.
-- **Настройки** — ник (3-16 символов), объём оперативной памяти, папка с игрой, путь к Java.
+- **Home** — profile selection and Play button, stats, quick actions.
+- **Profiles** — account and skin panel (head, texture, Classic/Slim model, apply skin), username, storage; create instances, filters (All/Vanilla/Fabric/Forge/NeoForge/Quilt/Modpacks), rename, delete, clean.
+- **Mods & Modpacks** — identical catalog pages: vertical cards, search, sort (Popular/Downloads/Followers/Newest/Updated), infinite scroll, auto-preload on open, modpack page inside the launcher. Each version has its own mods.
+- Visible styled scrollbars everywhere; version picker lists all available Minecraft versions.
+- Animated splash screen with Nether Wastes background while the launcher boots.
+- Mod icons are cached in memory only (nothing is written to disk).
+- Optimized: async storage/version fetches, cached renders, debounced tab switches, INFO-level logging.
+- **Audio** — background music loops from `music/background` (Haggstrom by C418); a teleport sound plays on every tab switch (easter egg). Toggle via `background_music` / `easter_egg_sound` in config.json.
+- **Java** — install Java 17 or 21 automatically or set your own java.exe path.
+- **Updates** — check for a new NeoLauncher version on GitHub.
+- **Achievements** — 22 achievements with bronze/silver/gold/diamond tiers; each has a real condition and progress bar, unlocked only through stats.
 
-## Структура проекта
+## Project structure
 
 ```
-main.py          — точка входа
-gui.py           — интерфейс (PyQt6, тема Края)
-launcher_core.py — установка и запуск Minecraft
-mod_manager.py   — работа с модами (Modrinth)
-modpack_manager.py — работа с модпаками (.mrpack)
-skin_manager.py  — скины и CustomSkinLoader
-instance_manager.py — управление профилями и их удаление
-config.json      — настройки (создаётся автоматически)
-requirements.txt — зависимости
+main.py          — entry point + global theme (QSS)
+gui.py           — interface (PyQt6, modern dark style)
+achievements.py  — stats and achievement engine (unlock conditions)
+mod_detail.py    — mod/modpack page in the launcher (TLauncher-style, async)
+audio_manager.py — background music loop + teleport easter-egg sound
+launcher_core.py — Minecraft installation and launch
+mod_manager.py   — mod handling (Modrinth)
+modpack_manager.py — modpack handling (.mrpack)
+skin_manager.py  — skins and CustomSkinLoader
+instance_manager.py — profile management (rename, registry, cleanup)
+config.json      — settings + stats (created automatically)
+requirements.txt — dependencies
 ```
 
-## Зависимости
+## Dependencies
 
 ```
 PyQt6>=6.7.0
@@ -67,6 +86,17 @@ requests>=2.31
 Pillow>=10.0
 ```
 
-## Примечание
+## Build a single EXE
 
-Моды — это сторонний исполняемый код. Устанавливайте только те моды и модпаки, которым доверяете. NeoLauncher не несёт ответственности за содержимое скачанных файлов.
+All resources (icons, music) are bundled into one executable. Config, logs and cache
+are written next to the exe at runtime.
+
+```
+python -m PyInstaller --onefile --windowed --name NeoLauncher --add-data "icons;icons" --add-data "music;music" main.py
+```
+
+The result is `dist/NeoLauncher.exe` (single file, no extra folders needed).
+
+## Note
+
+Mods are third-party executable code. Install only mods and modpacks you trust. NeoLauncher is not responsible for the content of downloaded files.

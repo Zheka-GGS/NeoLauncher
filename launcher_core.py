@@ -253,6 +253,12 @@ def build_command(
     root.mkdir(parents=True, exist_ok=True)
     instance_dir = profile_directory(root, instance_id or version)
     instance_dir.mkdir(parents=True, exist_ok=True)
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
+        raise ValueError("Username must be 3-16 characters: A-Z, digits, or _.")
+    try:
+        ram_gb = min(32, max(2, int(ram_gb)))
+    except (TypeError, ValueError):
+        ram_gb = 4
     options = {
         "username": username,
         "uuid": offline_uuid(username),
@@ -260,7 +266,7 @@ def build_command(
         "launcherName": "NeoLauncher",
         "launcherVersion": "1.0",
         "gameDirectory": str(instance_dir),
-        "jvmArguments": [f"-Xmx{int(ram_gb)}G", "-Xms1G"],
+        "jvmArguments": [f"-Xmx{ram_gb}G", "-Xms1G"],
         "executablePath": java_executable(java_path),
     }
     try:

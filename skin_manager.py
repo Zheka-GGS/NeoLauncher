@@ -166,3 +166,42 @@ def _ensure_child_directory(parent: Path, name: str) -> Path:
     else:
         child.mkdir()
     return child
+
+
+def skins_directory(game_dir: str | Path) -> Path:
+    root = Path(game_dir).expanduser().resolve()
+    csl_dir = root / "CustomSkinLoader"
+    junction_check = getattr(csl_dir, "is_junction", None)
+    if csl_dir.is_symlink() or (callable(junction_check) and junction_check()):
+        raise RuntimeError("CustomSkinLoader directory is a symlink.")
+    local_dir = csl_dir / "LocalSkin"
+    skins_dir = local_dir / "skins"
+    return skins_dir
+
+
+def list_skins(game_dir: str | Path) -> list[Path]:
+    """Return saved local skin PNG files (CustomSkinLoader/LocalSkin/skins)."""
+    try:
+        directory = skins_directory(game_dir)
+    except RuntimeError:
+        return []
+    if not directory.is_dir():
+        return []
+    result = []
+    for path in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.suffix.lower() != ".png":
+            continue
+        try:
+            validate_skin(path)
+        except (ValueError, OSError):
+            continue
+        result.append(path)
+    return result
+
+
+def skin_path_for(username: str, game_dir: str | Path) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
+        raise ValueError("Некоректний нікнейм для скіна.")
+    return skins_directory(game_dir) / f"{username}.png"

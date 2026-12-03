@@ -50,8 +50,10 @@ def _read_registry(game_dir: str | Path) -> list[dict]:
     return [
         record for record in records
         if isinstance(record, dict)
-        and isinstance(record.get("id"), str)
-        and len(record["id"]) <= 160
+        and (
+            (isinstance(record.get("id"), str) and len(record["id"]) <= 160)
+            or isinstance(record.get("override_for"), str)
+        )
     ]
 
 
@@ -67,12 +69,17 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
     root = Path(game_dir).expanduser().resolve()
     installed = launcher_core.installed_versions(root)
     registry = _read_registry(root)
+    overrides = {
+        record["override_for"]: str(record.get("name", ""))
+        for record in registry
+        if isinstance(record.get("override_for"), str)
+    }
     profiles = []
     for version in installed:
         game_version, loader = launcher_core.profile_details(root, version)
         profiles.append({
             "id": version,
-            "name": version,
+            "name": overrides.get(version) or version,
             "version": version,
             "instance_key": version,
             "game_version": game_version,
@@ -131,6 +138,25 @@ def register_pack(
 def ensure_pack_id_available(game_dir: str | Path, instance_id: str) -> None:
     if any(record.get("id") == instance_id for record in _read_registry(game_dir)):
         raise FileExistsError("This modpack is already in the registry. First delete the corrupted instance.")
+
+
+def rename_profile(game_dir: str | Path, profile_id: str, new_name: str) -> str:
+    """Rename a modpack instance or set a display-name override for a version."""
+    logger.info("Renaming profile: game_dir=%s profile_id=%s name=%s", game_dir, profile_id, new_name)
+    name = str(new_name).strip()[:120]
+    if not name:
+        raise ValueError("Назва профілю не може бути порожньою.")
+    root = Path(game_dir).expanduser().resolve()
+    records = _read_registry(root)
+    for record in records:
+        if record.get("id") == profile_id and record.get("kind") != "override":
+            record["name"] = name
+            _write_registry(root, records)
+            return name
+    records = [r for r in records if r.get("override_for") != profile_id]
+    records.append({"override_for": profile_id, "name": name})
+    _write_registry(root, records)
+    return name
 
 
 def discard_unregistered_instance(game_dir: str | Path, instance_id: str) -> int:
@@ -204,6 +230,9 @@ def remove_profile(game_dir: str | Path, profile_id: str) -> int:
         remaining = [record for record in records if record.get("id") != profile_id]
         _write_registry(root, remaining)
     else:
+        remaining = [record for record in records if record.get("override_for") != profile_id]
+        if len(remaining) != len(records):
+            _write_registry(root, remaining)
         version_root = root / "versions"
         version_dir = version_root / _slug(profile["version"])
         freed += _remove_owned_directory(root, version_dir, version_root)
@@ -267,6 +296,32 @@ def get_storage_info(game_dir: str | Path) -> dict:
     return info
 
 
+def _remove_staging_and_temp_files(root: Path) -> int:
+    """Remove leftover .staging-* dirs, .part and .tmp files under managed roots."""
+    freed = 0
+    profiles_root = root / "profiles"
+    if profiles_root.is_dir():
+        for entry in profiles_root.iterdir():
+            if _is_link_or_junction(entry):
+                continue
+            if entry.is_dir() and entry.name.startswith(".staging-"):
+                freed += _remove_owned_directory(root, entry, profiles_root)
+    for base in (root / "cache", profiles_root):
+        if not base.is_dir():
+            continue
+        for entry in base.rglob("*"):
+            if _is_link_or_junction(entry) or not entry.is_file():
+                continue
+            if entry.name.endswith(".part") or entry.name.endswith(".tmp"):
+                try:
+                    size = entry.stat().st_size
+                    entry.unlink()
+                    freed += size
+                except OSError:
+                    continue
+    return freed
+
+
 def clean_all_instance_temp(game_dir: str | Path) -> int:
     root = Path(game_dir).expanduser().resolve()
     total = 0
@@ -277,4 +332,50 @@ def clean_all_instance_temp(game_dir: str | Path) -> int:
     for profile in profiles:
         total += clean_instance_data(root, profile)
     total += clean_download_cache(root)
+    total += _remove_staging_and_temp_files(root)
     return total
+
+
+def junk_size(game_dir: str | Path) -> dict:
+    """Estimate reclaimable junk: logs, crash-reports, screenshots, cache, temp files."""
+    root = Path(game_dir).expanduser().resolve()
+    info = {"logs": 0, "cache": 0, "temp": 0, "total": 0}
+    try:
+        profiles = list_profiles(root)
+    except OSError:
+        profiles = []
+    for profile in profiles:
+        try:
+            instance_dir = profile_directory(root, profile)
+        except (ValueError, RuntimeError):
+            continue
+        if not instance_dir.is_dir():
+            continue
+        for name in ("logs", "crash-reports", "screenshots"):
+            target = instance_dir / name
+            if target.is_dir():
+                info["logs"] += get_directory_size(target)
+    try:
+        info["cache"] = get_directory_size(root / "cache" / "neolauncher")
+    except OSError:
+        pass
+    profiles_root = root / "profiles"
+    if profiles_root.is_dir():
+        for entry in profiles_root.iterdir():
+            if _is_link_or_junction(entry):
+                continue
+            if entry.is_dir() and entry.name.startswith(".staging-"):
+                info["temp"] += get_directory_size(entry)
+    for base in (root / "cache", profiles_root):
+        if not base.is_dir():
+            continue
+        for entry in base.rglob("*"):
+            if _is_link_or_junction(entry) or not entry.is_file():
+                continue
+            if entry.name.endswith(".part") or entry.name.endswith(".tmp"):
+                try:
+                    info["temp"] += entry.stat().st_size
+                except OSError:
+                    continue
+    info["total"] = info["logs"] + info["cache"] + info["temp"]
+    return info
