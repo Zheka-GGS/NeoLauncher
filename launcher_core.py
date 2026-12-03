@@ -245,8 +245,12 @@ def build_command(
     game_dir: str | Path,
     username: str,
     ram_gb: int,
-    instance_id: str | None = None,
-    java_path: str | Path | None = None,
+    log_callback: Callable[[str], None] | None = None,
+    instance_id: str = "",
+    java_path: str = "",
+    width: int = 0,
+    height: int = 0,
+    jvm_args: str = "",
 ) -> list[str]:
     lib = _library()
     root = Path(game_dir).expanduser().resolve()
@@ -269,13 +273,20 @@ def build_command(
         "jvmArguments": [f"-Xmx{ram_gb}G", "-Xms1G"],
         "executablePath": java_executable(java_path),
     }
+    if jvm_args and jvm_args.strip():
+        options["jvmArguments"].extend(jvm_args.split())
     try:
         command = lib.command.get_minecraft_command(version, str(root), options)
     except Exception as exc:
         raise RuntimeError(f"Failed to form launch command: {exc}") from exc
     if not command:
         raise RuntimeError("minecraft-launcher-lib returned an empty launch command.")
-    return [str(part) for part in command]
+    result = [str(part) for part in command]
+    if java_path:
+        result[0] = java_executable(java_path)
+    if width and height:
+        result += ["--width", str(int(width)), "--height", str(int(height))]
+    return result
 
 
 def launch_game(
@@ -286,10 +297,16 @@ def launch_game(
     log: Callable[[str], None],
     instance_id: str | None = None,
     java_path: str | Path | None = None,
+    width: int = 0,
+    height: int = 0,
+    jvm_args: str = "",
 ) -> int:
     logger.info("Launching game: version=%s username=%s ram=%s instance_id=%s java=%s",
                 version, username, ram_gb, instance_id, java_path)
-    command = build_command(version, game_dir, username, ram_gb, instance_id, java_path)
+    command = build_command(
+        version, game_dir, username, ram_gb, log,
+        instance_id or "", java_path or "", width, height, jvm_args,
+    )
     instance_dir = profile_directory(game_dir, instance_id or version)
     log(f"Launching profile {version} for {username}...")
     process = subprocess.Popen(

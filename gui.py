@@ -29,6 +29,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -44,6 +45,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -51,6 +53,7 @@ from PyQt6.QtWidgets import (
 
 import achievements as achievements_module
 import audio_manager
+import crash_analyzer
 import instance_manager
 import launcher_core
 import mod_detail
@@ -90,9 +93,35 @@ UPDATE_CHECK_INTERVAL = 600  # seconds between automatic update checks (10 minut
 logger = logging.getLogger("gui")
 
 JAVA_VERSIONS = [
+    ("Java 8 (Legacy)", "8", "https://api.adoptium.net/v3/assets/latest/8/hotspot"),
     ("Java 17 (LTS)", "17", "https://api.adoptium.net/v3/assets/latest/17/hotspot"),
     ("Java 21 (LTS)", "21", "https://api.adoptium.net/v3/assets/latest/21/hotspot"),
 ]
+
+JVM_PRESETS = {
+    "Default": "",
+    "Balanced": (
+        "-XX:+UseG1GC -XX:MaxGCPauseMillis=150 -XX:G1NewSizePercent=25 "
+        "-XX:G1MaxNewSizePercent=35 -XX:+PerfDisableSharedMem"
+    ),
+    "Aikar's Flags": (
+        "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 "
+        "-XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:G1NewSizePercent=30 "
+        "-XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 "
+        "-XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 "
+        "-XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 "
+        "-XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+    ),
+    "Low-End PC": (
+        "-XX:+UseG1GC -XX:MaxGCPauseMillis=100 -XX:G1NewSizePercent=15 "
+        "-XX:G1MaxNewSizePercent=25 -XX:InitiatingHeapOccupancyPercent=10 "
+        "-XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+    ),
+    "Generational ZGC": (
+        "-XX:+UseZGC -XX:+ZGenerational -XX:+UnlockExperimentalVMOptions "
+        "-XX:ZAllocationSpikeTolerance=2 -XX:SoftMaxHeapSize=2G"
+    ),
+}
 
 
 ACHIEVEMENTS = achievements_module.ACHIEVEMENTS
@@ -334,6 +363,8 @@ class MinecraftLauncherApp(QMainWindow):
         self.pack_has_more = True
         self.pack_search_params = None
         self._pack_append_next = False
+        self.mod_project_type = "mod"
+        self.mod_source = "modrinth"
         self._icon_mem_cache = {}
         self._storage_cache = {"value": None, "at": 0.0}
         self._installed_mods_profile = ""
@@ -356,6 +387,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.signals_versions.connect(self._apply_versions)
         self.signals_icon.connect(self._apply_icon)
         self.signals_storage.connect(self._apply_storage)
+        self.signals_crash.connect(self._show_crash_hint)
 
     def _load_icon(self, name: str, size: int = 24) -> QPixmap:
         """Load and cache a PNG icon from the icons folder."""
@@ -1590,7 +1622,14 @@ class MinecraftLauncherApp(QMainWindow):
         r2_layout.addWidget(l_col, stretch=1)
 
         cf_layout.addWidget(row2)
-        cf_layout.addSpacing(20)
+        cf_layout.addSpacing(14)
+
+        self.optimize_checkbox = QCheckBox("Add optimization (Sodium + Lithium / OptiFine)")
+        self.optimize_checkbox.setStyleSheet(
+            f"QCheckBox {{ color: {END_TEXT}; font-size: 13px; background: transparent; }}"
+        )
+        cf_layout.addWidget(self.optimize_checkbox)
+        cf_layout.addSpacing(12)
 
         self.install_profile_button = EndButton("Download & Install Instance", variant="primary")
         self.install_profile_button.setFixedHeight(56)
@@ -1793,7 +1832,201 @@ class MinecraftLauncherApp(QMainWindow):
         stb_layout.addStretch(1)
         p_layout.addWidget(storage_btns)
 
+        # ── RAM slider (per active profile) ────────────────────────
+        ram_row = QFrame()
+        ram_row.setStyleSheet("background: transparent;")
+        rr = QHBoxLayout(ram_row)
+        rr.setContentsMargins(0, 0, 0, 0)
+        rr.setSpacing(12)
+        ram_lbl = EndLabel("RAM", kind="muted")
+        ram_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        rr.addWidget(ram_lbl)
+        self.ram_slider = QSlider(Qt.Orientation.Horizontal)
+        self.ram_slider.setRange(2, 16)
+        self.ram_slider.setSingleStep(1)
+        self.ram_slider.setFixedHeight(18)
+        self.ram_slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ background: {END_PANEL}; height: 6px; border-radius: 3px; }}"
+            f"QSlider::handle:horizontal {{ background: {END_PORTAL}; width: 16px; margin: -6px 0;"
+            f" border-radius: 8px; }}"
+            f"QSlider::sub-page:horizontal {{ background: {END_CHORUS}; border-radius: 3px; }}"
+        )
+        self.ram_slider.valueChanged.connect(self._on_ram_slider)
+        rr.addWidget(self.ram_slider, stretch=1)
+        self.ram_value = EndLabel("4 GB", kind="text")
+        self.ram_value.setStyleSheet("font-size: 12px; font-weight: bold; background: transparent;")
+        rr.addWidget(self.ram_value)
+        p_layout.addWidget(ram_row)
+
+        # ── Launch settings: resolution + JVM preset ───────────────
+        launch_row = QFrame()
+        launch_row.setStyleSheet("background: transparent;")
+        lr = QHBoxLayout(launch_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(10)
+        res_lbl = EndLabel("Window", kind="muted")
+        res_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        lr.addWidget(res_lbl)
+        self.width_input = QLineEdit(str(self.config_data.get("window_width", 1280)))
+        self.width_input.setFixedSize(70, 34)
+        self.height_input = QLineEdit(str(self.config_data.get("window_height", 720)))
+        self.height_input.setFixedSize(70, 34)
+        for field in (self.width_input, self.height_input):
+            field.setStyleSheet(
+                f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
+                f" border-radius: 8px; padding: 4px 8px; color: {END_TEXT}; font-size: 12px; }}"
+            )
+            lr.addWidget(field)
+        lr.addSpacing(8)
+        jvm_lbl = EndLabel("JVM", kind="muted")
+        jvm_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        lr.addWidget(jvm_lbl)
+        self.jvm_preset_menu = EndButton(str(self.config_data.get("jvm_preset", "Default")), variant="secondary")
+        self.jvm_preset_menu.setFixedSize(150, 34)
+        self.jvm_preset_menu.setStyleSheet(
+            f"QPushButton {{ background-color: {END_PANEL}; border-radius: 8px; text-align: left;"
+            f" padding-left: 12px; font-size: 12px; }}"
+        )
+        self.jvm_preset_menu.clicked.connect(self._open_jvm_preset_menu)
+        lr.addWidget(self.jvm_preset_menu)
+        lr.addStretch(1)
+        save_launch_btn = EndButton("Save", variant="secondary")
+        save_launch_btn.setFixedSize(80, 34)
+        save_launch_btn.clicked.connect(self._save_launch_settings)
+        lr.addWidget(save_launch_btn)
+        p_layout.addWidget(launch_row)
+
+        # ── Backup / import mods ───────────────────────────────────
+        backup_row = QFrame()
+        backup_row.setStyleSheet("background: transparent;")
+        br = QHBoxLayout(backup_row)
+        br.setContentsMargins(0, 0, 0, 0)
+        br.setSpacing(8)
+        export_btn = EndButton("Export Mods", variant="ghost")
+        export_btn.setFixedHeight(30)
+        export_btn.clicked.connect(self._export_mods)
+        br.addWidget(export_btn)
+        import_mods_btn = EndButton("Import Mods", variant="ghost")
+        import_mods_btn.setFixedHeight(30)
+        import_mods_btn.clicked.connect(self._import_mods)
+        br.addWidget(import_mods_btn)
+        br.addStretch(1)
+        p_layout.addWidget(backup_row)
+
         layout.addWidget(panel)
+
+    def _profile_ram(self, profile: dict | None) -> int:
+        if profile and profile.get("ram_gb"):
+            try:
+                return min(32, max(2, int(profile["ram_gb"])))
+            except (TypeError, ValueError):
+                pass
+        try:
+            return min(32, max(2, int(self.config_data.get("ram_gb", 4))))
+        except (TypeError, ValueError):
+            return 4
+
+    def _on_ram_slider(self, value: int) -> None:
+        if hasattr(self, "ram_value"):
+            self.ram_value.setText(f"{value} GB")
+        profile = self._active_profile()
+        if not profile:
+            return
+        root = self._game_dir()
+        records = instance_manager._read_registry(root)
+        found = False
+        for record in records:
+            if record.get("id") == profile["id"]:
+                record["ram_gb"] = int(value)
+                found = True
+        if not found:
+            records.append({"id": profile["id"], "name": profile["name"], "ram_gb": int(value)})
+        instance_manager._write_registry(root, records)
+        profile["ram_gb"] = int(value)
+
+    def _jvm_preset_args(self) -> str:
+        return JVM_PRESETS.get(str(self.config_data.get("jvm_preset", "Default")), "")
+
+    def _save_launch_settings(self) -> None:
+        try:
+            width = min(7680, max(640, int(self.width_input.text().strip())))
+            height = min(4320, max(480, int(self.height_input.text().strip())))
+        except (TypeError, ValueError):
+            QMessageBox.critical(self, "Window", "Розміри вікна мають бути цілими числами.")
+            return
+        self.config_data["window_width"] = width
+        self.config_data["window_height"] = height
+        self._save_config()
+        self._log(f"Launch settings saved: {width}×{height}, JVM {self.config_data.get('jvm_preset', 'Default')}")
+
+    def _open_jvm_preset_menu(self) -> None:
+        window = QDialog(self)
+        window.setWindowTitle("JVM Preset · NeoLauncher")
+        window.resize(340, 320)
+        window.setMinimumSize(300, 240)
+        window.setStyleSheet(f"QDialog {{ background-color: {END_BG}; }}")
+
+        w_layout = QVBoxLayout(window)
+        w_layout.setContentsMargins(20, 16, 20, 16)
+        w_layout.setSpacing(0)
+
+        title = EndLabel("JVM Preset", kind="text")
+        title.setStyleSheet("font-size: 22px; font-weight: bold; background: transparent;")
+        w_layout.addWidget(title)
+        w_layout.addSpacing(2)
+        sub = EndLabel("Aikar's Flags / ZGC for higher FPS", kind="muted")
+        sub.setStyleSheet("background: transparent;")
+        w_layout.addWidget(sub)
+        w_layout.addSpacing(12)
+
+        current = str(self.config_data.get("jvm_preset", "Default"))
+        for name in JVM_PRESETS:
+            active = name == current
+            btn = EndButton(f"{'● ' if active else ''}{name}", variant="primary" if active else "ghost")
+            btn.setFixedHeight(40)
+            btn.clicked.connect(lambda checked, n=name: self._set_jvm_preset(n, window))
+            w_layout.addWidget(btn)
+        w_layout.addStretch(1)
+        window.exec()
+
+    def _set_jvm_preset(self, name: str, window: QDialog) -> None:
+        self.config_data["jvm_preset"] = name
+        self.jvm_preset_menu.setText(name)
+        self._save_config()
+        window.accept()
+
+    def _export_mods(self) -> None:
+        profile = self._active_profile()
+        if not profile:
+            QMessageBox.critical(self, "Export Mods", "Створіть або виберіть інстанс.")
+            return
+        default_name = f"{profile['name']}-mods.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Mods", default_name, "Zip archive (*.zip)")
+        if not path:
+            return
+        root = self._game_dir()
+
+        def operation():
+            count = instance_manager.export_profile(root, profile, path)
+            return {"kind": "mods_exported", "count": count, "path": path}
+
+        self._start_task("Exporting mods", operation)
+
+    def _import_mods(self) -> None:
+        profile = self._active_profile()
+        if not profile:
+            QMessageBox.critical(self, "Import Mods", "Створіть або виберіть інстанс.")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import Mods", "", "Zip archive (*.zip)")
+        if not path:
+            return
+        root = self._game_dir()
+
+        def operation():
+            count = instance_manager.import_profile(root, profile, path)
+            return {"kind": "mods_imported", "count": count}
+
+        self._start_task("Importing mods", operation)
 
     def _filtered_profiles(self) -> list[dict]:
         current = getattr(self, "profile_filter", "All")
@@ -1838,6 +2071,10 @@ class MinecraftLauncherApp(QMainWindow):
             self.skin_model_btn.setText(str(self.config_data.get("skin_model", "Classic")))
         if hasattr(self, "sidebar_user"):
             self.sidebar_user.setText(str(self.config_data.get("username", "Player")))
+        if hasattr(self, "ram_slider"):
+            ram = self._profile_ram(self._active_profile())
+            self.ram_slider.setValue(ram)
+            self.ram_value.setText(f"{ram} GB")
         self._update_skin_preview()
         self._refresh_storage_info()
 
@@ -1857,6 +2094,21 @@ class MinecraftLauncherApp(QMainWindow):
         self._update_home_profile()
         self._refresh_skin_panel()
         self._log(f"Username saved: {username}")
+
+    def _duplicate_profile(self, profile: dict) -> None:
+        new_name, ok = QInputDialog.getText(
+            self, "Duplicate Profile", "New profile name:", QLineEdit.EchoMode.Normal,
+            f"{profile['name']} copy",
+        )
+        if not ok or not new_name.strip():
+            return
+        root = self._game_dir()
+
+        def operation():
+            record = instance_manager.duplicate_profile(root, profile, new_name)
+            return {"kind": "profile_duplicated", "profile": record}
+
+        self._start_task("Duplicating profile", operation)
 
     def _clean_install_profile(self, profile: dict) -> None:
         kind_label = "modpack" if profile.get("kind") == "modpack" else "instance"
@@ -2104,6 +2356,15 @@ class MinecraftLauncherApp(QMainWindow):
         reinstall_btn.clicked.connect(lambda checked, p=profile: self._clean_install_profile(p))
         f_layout.addWidget(reinstall_btn)
 
+        dup_btn = EndButton("Duplicate", variant="ghost")
+        dup_btn.setFixedHeight(40)
+        dup_btn.setStyleSheet(
+            f"QPushButton {{ background-color: transparent; border: 1px solid {END_BORDER}; "
+            f"border-radius: 10px; font-size: 12px; font-weight: bold; color: {END_MUTED}; }}"
+        )
+        dup_btn.clicked.connect(lambda checked, p=profile: self._duplicate_profile(p))
+        f_layout.addWidget(dup_btn)
+
         play_btn = EndButton("Play", variant="primary")
         play_btn.setFixedHeight(40)
         play_btn.clicked.connect(lambda checked, pid=profile["id"]: self._launch_game_for_profile(pid))
@@ -2172,6 +2433,24 @@ class MinecraftLauncherApp(QMainWindow):
         )
         self.mod_sort_menu.clicked.connect(self._open_mod_sort_menu)
         c_layout.addWidget(self.mod_sort_menu)
+
+        self.mod_type_menu = EndButton("Mods", variant="secondary")
+        self.mod_type_menu.setFixedSize(120, 42)
+        self.mod_type_menu.setStyleSheet(
+            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; "
+            f"text-align: left; padding-left: 14px; }}"
+        )
+        self.mod_type_menu.clicked.connect(self._open_mod_type_menu)
+        c_layout.addWidget(self.mod_type_menu)
+
+        self.mod_source_menu = EndButton("Modrinth", variant="secondary")
+        self.mod_source_menu.setFixedSize(110, 42)
+        self.mod_source_menu.setStyleSheet(
+            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; "
+            f"text-align: left; padding-left: 14px; }}"
+        )
+        self.mod_source_menu.clicked.connect(self._open_mod_source_menu)
+        c_layout.addWidget(self.mod_source_menu)
 
         self.search_mod_button = EndButton("Search", variant="primary")
         self.search_mod_button.setFixedSize(100, 42)
@@ -3152,6 +3431,16 @@ class MinecraftLauncherApp(QMainWindow):
             records = instance_manager._read_registry(root)
             records.append(rec)
             instance_manager._write_registry(root, records)
+            if hasattr(self, "optimize_checkbox") and self.optimize_checkbox.isChecked():
+                target = instance_manager.profile_directory(root, rec)
+                try:
+                    if loader in ("Fabric", "Quilt"):
+                        mod_manager.install_mod("sodium", game_version, loader, target, project_type="mod")
+                        mod_manager.install_mod("lithium", game_version, loader, target, project_type="mod")
+                    elif loader in ("Forge", "NeoForge"):
+                        mod_manager.install_mod("embeddium", game_version, loader, target, project_type="mod")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    logger.warning("Optimization install failed: %s", exc)
             return {"kind": "version_installed", "profile_id": profile_id, "name": profile_name}
 
         self._start_task(f"Installing {game_version}", operation)
@@ -3170,15 +3459,26 @@ class MinecraftLauncherApp(QMainWindow):
             return
             
         root = self._game_dir()
-        ram = int(self.config_data.get("ram_gb", 4))
-        java_path = str(self.config_data.get("java_path", "")).strip() or None
+        ram = self._profile_ram(profile)
+        java_path = str(self.config_data.get("java_path", ""))
+        width = int(self.config_data.get("window_width", 1280))
+        height = int(self.config_data.get("window_height", 720))
+        jvm_args = self._jvm_preset_args()
+        auto_backup = bool(self.config_data.get("auto_backup_saves", True))
+        self.audio.pause_music()
 
         def operation():
+            if auto_backup:
+                try:
+                    instance_manager.backup_saves(root, profile)
+                except OSError as exc:
+                    logger.warning("Auto backup failed: %s", exc)
             started = time.time()
             return_code = launcher_core.launch_game(
                 profile["version"], root, username, ram,
                 lambda line: self._log(line),
                 instance_id=profile["instance_key"], java_path=java_path,
+                width=width, height=height, jvm_args=jvm_args,
             )
             return {"kind": "game_exit", "return_code": return_code, "duration": int(time.time() - started)}
 
@@ -3366,22 +3666,32 @@ class MinecraftLauncherApp(QMainWindow):
         loader = self.mod_loader_menu.text()
         category = getattr(self, "mod_category", "All")
         index = getattr(self, "mod_sort", "relevance")
+        project_type = getattr(self, "mod_project_type", "mod")
+        source = getattr(self, "mod_source", "modrinth")
 
         # Reset pagination state for a new search
         self.mod_offset = 0
         self.mod_has_more = True
         self.mod_search_params = {
             "query": query, "version": version, "loader": loader,
-            "category": category, "index": index,
+            "category": category, "index": index, "project_type": project_type,
+            "source": source,
         }
         self._mod_append_next = False
 
         def operation():
-            hits = mod_manager.search_mods(
-                query, version, loader,
-                limit=self.mod_search_limit, offset=self.mod_offset,
-                category=category, index=index,
-            )
+            if source == "curseforge":
+                hits = mod_manager.search_curseforge(
+                    query, version, loader,
+                    str(self.config_data.get("curseforge_api_key", "")),
+                    limit=self.mod_search_limit, offset=self.mod_offset,
+                )
+            else:
+                hits = mod_manager.search_mods(
+                    query, version, loader,
+                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    category=category, index=index, project_type=project_type,
+                )
             return {"kind": "mods_found", "hits": hits, "version": version, "loader": loader, "offset": self.mod_offset}
 
         self._start_task("Searching Modrinth", operation)
@@ -3412,12 +3722,21 @@ class MinecraftLauncherApp(QMainWindow):
             
         target = self._profile_dir(profile)
         project_id = str(hit.get("project_id", ""))
+        project_type = getattr(self, "mod_project_type", "mod")
+        source = hit.get("source") or getattr(self, "mod_source", "modrinth")
 
         def operation():
             def progress_adapter(current: int, total: int) -> None:
                 status_text = f"Downloading {hit.get('title', 'mod')}"
                 self._progress_callback(status_text, current, total)
-            installed = mod_manager.install_mod(project_id, version, loader, target, progress_adapter)
+            if source == "curseforge":
+                installed = mod_manager.install_curseforge_mod(
+                    project_id, version, loader, target,
+                    str(self.config_data.get("curseforge_api_key", "")), progress_adapter,
+                )
+            else:
+                installed = mod_manager.install_mod(project_id, version, loader, target, progress_adapter,
+                                                    project_type=project_type)
             return {"kind": "mod_installed", "title": hit.get("title", project_id), "path": str(installed)}
 
         self._start_task(f"Downloading {hit.get('title', 'mod')}", operation)
@@ -3759,11 +4078,19 @@ class MinecraftLauncherApp(QMainWindow):
         self._mod_append_next = True
 
         def operation():
-            hits = mod_manager.search_mods(
-                p["query"], p["version"], p["loader"],
-                limit=self.mod_search_limit, offset=self.mod_offset,
-                category=p.get("category", "All"), index=p.get("index", "relevance"),
-            )
+            if p.get("source") == "curseforge":
+                hits = mod_manager.search_curseforge(
+                    p["query"], p["version"], p["loader"],
+                    str(self.config_data.get("curseforge_api_key", "")),
+                    limit=self.mod_search_limit, offset=self.mod_offset,
+                )
+            else:
+                hits = mod_manager.search_mods(
+                    p["query"], p["version"], p["loader"],
+                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    category=p.get("category", "All"), index=p.get("index", "relevance"),
+                    project_type=p.get("project_type", "mod"),
+                )
             return {"kind": "mods_found", "hits": hits, "version": p["version"], "loader": p["loader"],
                     "offset": self.mod_offset}
 
@@ -3801,14 +4128,14 @@ class MinecraftLauncherApp(QMainWindow):
         instance_dir = instance_manager.profile_directory(
             Path(self._game_dir()), profile
         )
-        mods_dir = instance_dir / "mods"
-        if not mods_dir.is_dir():
-            return False
-        for item in mods_dir.iterdir():
-            if item.is_file() and item.suffix.lower() == ".jar":
-                name = item.stem
-                if project_id.lower() in name.lower():
-                    return True
+        for sub in mod_manager.PROJECT_DIRS.values():
+            directory = instance_dir / sub
+            if not directory.is_dir():
+                continue
+            for item in directory.iterdir():
+                if item.is_file() and item.suffix.lower() in {".jar", ".zip"}:
+                    if project_id.lower() in item.stem.lower():
+                        return True
         return False
 
     def _open_mod_version_menu(self) -> None:
@@ -3896,6 +4223,86 @@ class MinecraftLauncherApp(QMainWindow):
     def _set_mod_sort(self, key: str, label: str, window: QDialog) -> None:
         self.mod_sort = key
         self.mod_sort_menu.setText(label)
+        window.accept()
+        self._search_mods()
+
+    def _open_mod_type_menu(self) -> None:
+        options = [
+            ("mod", "Mods"),
+            ("shader", "Shaders"),
+            ("resourcepack", "Resource Packs"),
+            ("datapack", "Data Packs"),
+        ]
+        window = QDialog(self)
+        window.setWindowTitle("Project Type · NeoLauncher")
+        window.resize(320, 360)
+        window.setMinimumSize(280, 260)
+        window.setStyleSheet(f"QDialog {{ background-color: {END_BG}; }}")
+
+        w_layout = QVBoxLayout(window)
+        w_layout.setContentsMargins(20, 16, 20, 16)
+        w_layout.setSpacing(0)
+
+        title = EndLabel("Project Type", kind="text")
+        title.setStyleSheet("font-size: 22px; font-weight: bold; background: transparent;")
+        w_layout.addWidget(title)
+        w_layout.addSpacing(12)
+
+        current = getattr(self, "mod_project_type", "mod")
+        for key, label in options:
+            active = key == current
+            btn = EndButton(f"{'● ' if active else ''}{label}", variant="primary" if active else "ghost")
+            btn.setFixedHeight(40)
+            btn.clicked.connect(lambda checked, k=key, l=label: self._set_mod_type(k, l, window))
+            w_layout.addWidget(btn)
+        w_layout.addStretch(1)
+        window.exec()
+
+    def _set_mod_type(self, key: str, label: str, window: QDialog) -> None:
+        self.mod_project_type = key
+        self.mod_type_menu.setText(label)
+        window.accept()
+        self._search_mods()
+
+    def _open_mod_source_menu(self) -> None:
+        window = QDialog(self)
+        window.setWindowTitle("Source · NeoLauncher")
+        window.resize(320, 300)
+        window.setMinimumSize(280, 220)
+        window.setStyleSheet(f"QDialog {{ background-color: {END_BG}; }}")
+
+        w_layout = QVBoxLayout(window)
+        w_layout.setContentsMargins(20, 16, 20, 16)
+        w_layout.setSpacing(0)
+
+        title = EndLabel("Source", kind="text")
+        title.setStyleSheet("font-size: 22px; font-weight: bold; background: transparent;")
+        w_layout.addWidget(title)
+        w_layout.addSpacing(2)
+        sub = EndLabel("CurseForge needs an API key in config.json", kind="muted")
+        sub.setStyleSheet("background: transparent;")
+        w_layout.addWidget(sub)
+        w_layout.addSpacing(12)
+
+        current = getattr(self, "mod_source", "modrinth")
+        for key, label in (("modrinth", "Modrinth"), ("curseforge", "CurseForge")):
+            active = key == current
+            btn = EndButton(f"{'● ' if active else ''}{label}", variant="primary" if active else "ghost")
+            btn.setFixedHeight(40)
+            btn.clicked.connect(lambda checked, k=key, l=label: self._set_mod_source(k, l, window))
+            w_layout.addWidget(btn)
+        w_layout.addStretch(1)
+        window.exec()
+
+    def _set_mod_source(self, key: str, label: str, window: QDialog) -> None:
+        if key == "curseforge" and not str(self.config_data.get("curseforge_api_key", "")).strip():
+            QMessageBox.critical(
+                self, "CurseForge",
+                "Додайте curseforge_api_key у config.json, щоб використовувати CurseForge API.",
+            )
+            return
+        self.mod_source = key
+        self.mod_source_menu.setText(label)
         window.accept()
         self._search_mods()
 
@@ -4281,6 +4688,12 @@ class MinecraftLauncherApp(QMainWindow):
         elif kind == "profile_renamed":
             self._refresh_launcher_data()
             self._log(f"Instance renamed: {result['name']}")
+        elif kind == "profile_duplicated":
+            self.selected_profile_id = result["profile"]["id"]
+            self.config_data["selected_profile"] = result["profile"]["id"]
+            self._save_config()
+            self._refresh_launcher_data()
+            self._log(f"Profile duplicated: {result['profile']['name']}")
         elif kind == "mod_installed":
             self._log(f"Mod {result['title']} installed in active instance.")
             self._installed_mods_profile = ""
@@ -4305,6 +4718,7 @@ class MinecraftLauncherApp(QMainWindow):
             self._refresh_skin_panel()
         elif kind == "game_exit":
             self._log(f"Minecraft exited (code {result['return_code']}).")
+            self.audio.resume_music()
             self._track("game_launches")
             duration = int(result.get("duration", 0))
             if duration > 0:
@@ -4315,6 +4729,16 @@ class MinecraftLauncherApp(QMainWindow):
                 self._announce_unlocks(newly)
             if int(result.get("return_code", 0)) != 0:
                 self._track("game_crashes")
+                profile = self._active_profile()
+                if profile:
+                    future = self.image_pool.submit(crash_analyzer.analyze, self._profile_dir(profile))
+                    future.add_done_callback(self._deliver_crash)
+        elif kind == "mods_exported":
+            self._log(f"Exported {result['count']} files to {result['path']}")
+        elif kind == "mods_imported":
+            self._log(f"Imported {result['count']} files.")
+            self._installed_mods_profile = ""
+            self._refresh_installed_mods()
         elif kind in {"cleaned", "cache_cleaned", "temp_cleaned"}:
             self._log(f"Cleanup complete. Freed {result['size'] / (1024 * 1024):.1f} MB.")
             if kind == "cleaned":
@@ -4352,6 +4776,19 @@ class MinecraftLauncherApp(QMainWindow):
             self.update_info.setText(result.get("error", "Unknown error"))
             self.check_update_btn.setEnabled(True)
             self.check_update_btn.setText("Check for Updates")
+
+    def _deliver_crash(self, job) -> None:
+        try:
+            payload = job.result()
+        except Exception:
+            return
+        self.signals_crash.emit(payload)
+
+    signals_crash = pyqtSignal(object)
+
+    @pyqtSlot(object)
+    def _show_crash_hint(self, payload) -> None:
+        QMessageBox.warning(self, payload.get("title", "Game Crashed"), payload.get("hint", ""))
 
     def _download_update(self) -> None:
         QMessageBox.information(

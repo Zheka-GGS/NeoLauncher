@@ -95,6 +95,22 @@ class AudioManager:
         except Exception as exc:
             logger.warning("Failed to play teleport sound: %s", exc)
 
+    def pause_music(self) -> None:
+        """Pause background music (e.g. while Minecraft is running)."""
+        try:
+            if self._player is not None:
+                self._player.pause()
+        except Exception:
+            pass
+
+    def resume_music(self) -> None:
+        """Resume background music after the game closes."""
+        try:
+            if self._player is not None:
+                self._player.play()
+        except Exception:
+            pass
+
     def stop(self) -> None:
         try:
             if self._player is not None:

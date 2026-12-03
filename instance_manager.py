@@ -7,6 +7,7 @@ import logging
 import re
 import shutil
 import uuid
+import zipfile
 from pathlib import Path
 
 import launcher_core
@@ -379,3 +380,102 @@ def junk_size(game_dir: str | Path) -> dict:
                     continue
     info["total"] = info["logs"] + info["cache"] + info["temp"]
     return info
+
+
+BACKUP_DIRS = ("mods", "shaderpacks", "resourcepacks")
+
+
+def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dict:
+    """Copy an instance (mods/configs/saves) into a new isolated profile."""
+    root = Path(game_dir).expanduser().resolve()
+    name = str(new_name).strip()[:120] or f"{profile['name']} copy"
+    source_dir = profile_directory(root, profile)
+    new_id = f"copy-{uuid.uuid4().hex[:8]}"
+    target_dir = root / "profiles" / new_id
+    if target_dir.exists():
+        raise FileExistsError("Copy directory already exists; try again.")
+    shutil.copytree(source_dir, target_dir, symlinks=False)
+    record = {
+        "id": new_id,
+        "name": name,
+        "version": profile["version"],
+        "game_version": profile["game_version"],
+        "loader": profile["loader"],
+        "instance_key": new_id,
+        "kind": profile.get("kind", "version"),
+    }
+    if profile.get("ram_gb"):
+        record["ram_gb"] = profile["ram_gb"]
+    records = _read_registry(root)
+    records.append(record)
+    _write_registry(root, records)
+    logger.info("Duplicated profile %s -> %s", profile.get("id"), new_id)
+    return record
+
+
+def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | None = None) -> Path:
+    """Zip the instance saves folder before launch. Returns the archive path."""
+    root = Path(game_dir).expanduser().resolve()
+    instance_dir = profile_directory(root, profile)
+    saves = instance_dir / "saves"
+    target_dir = Path(backups_dir) if backups_dir else root / "backups"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    archive = target_dir / f"{profile['id']}-saves.zip"
+    count = 0
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        if saves.is_dir():
+            for item in saves.rglob("*"):
+                if item.is_symlink() or not item.is_file():
+                    continue
+                zf.write(item, arcname=str(item.relative_to(saves)))
+                count += 1
+    logger.info("Backed up %d save files for %s", count, profile.get("id"))
+    return archive
+
+
+def export_profile(game_dir: str | Path, profile: dict, output_zip: str | Path) -> int:
+    """Export an instance's mods/shaders/resourcepacks into a .zip backup."""
+    root = Path(game_dir).expanduser().resolve()
+    instance_dir = profile_directory(root, profile)
+    count = 0
+    with zipfile.ZipFile(output_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in BACKUP_DIRS:
+            directory = instance_dir / name
+            if not directory.is_dir():
+                continue
+            for item in directory.iterdir():
+                if item.is_symlink() or not item.is_file():
+                    continue
+                archive.write(item, arcname=f"{name}/{item.name}")
+                count += 1
+    logger.info("Exported %d files from profile %s", count, profile.get("id"))
+    return count
+
+
+def import_profile(game_dir: str | Path, profile: dict, zip_path: str | Path) -> int:
+    """Import mods/shaders/resourcepacks from a .zip backup into an instance."""
+    root = Path(game_dir).expanduser().resolve()
+    instance_dir = profile_directory(root, profile)
+    count = 0
+    with zipfile.ZipFile(zip_path) as archive:
+        for member in archive.namelist():
+            normalized = member.replace("\\", "/")
+            parts = normalized.split("/")
+            if len(parts) != 2 or parts[0] not in BACKUP_DIRS:
+                continue
+            name = Path(parts[1]).name
+            if not name or name.startswith("."):
+                continue
+            target_dir = instance_dir / parts[0]
+            junction_check = getattr(target_dir, "is_junction", None)
+            if target_dir.is_symlink() or (callable(junction_check) and junction_check()):
+                raise RuntimeError("Refusing to extract into a symlink directory.")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            destination = target_dir / name
+            if destination.resolve().parent != target_dir.resolve():
+                raise RuntimeError("Unsafe archive member path.")
+            with archive.open(member) as source, open(destination, "wb") as output:
+                shutil.copyfileobj(source, output)
+            count += 1
+    logger.info("Imported %d files into profile %s", count, profile.get("id"))
+    return count

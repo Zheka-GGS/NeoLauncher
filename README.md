@@ -50,7 +50,16 @@ python main.py
 
 - **Home** — profile selection and Play button, stats, quick actions.
 - **Profiles** — account and skin panel (head, texture, Classic/Slim model, apply skin), username, storage; create instances, filters (All/Vanilla/Fabric/Forge/NeoForge/Quilt/Modpacks), rename, delete, clean.
-- **Mods & Modpacks** — identical catalog pages: vertical cards, search, sort (Popular/Downloads/Followers/Newest/Updated), infinite scroll, auto-preload on open, modpack page inside the launcher. Each version has its own mods.
+- **Mods & Modpacks** — identical catalog pages: vertical cards, search, sort, infinite scroll, auto-preload, detail page. Project types: Mods / Shaders / Resource Packs / Data Packs (installed to the right folders, dependencies auto-downloaded). Source: **Modrinth** and **CurseForge** (needs `curseforge_api_key` in config.json).
+- **Async HTTP** — mod search and icon downloads use **httpx** (with requests fallback) inside a ThreadPoolExecutor; hashing runs in worker threads, so scrolling the catalog never freezes the UI.
+- **Music ducking** — background music auto-pauses when Minecraft launches and resumes when the game closes (no C418 overlap).
+- **Crash analysis** — on a crash the launcher parses the newest crash-report / latest.log and shows a clear Ukrainian hint (out of memory, wrong Java version, incompatible mod, missing dependency).
+- **Duplicate profile** — clone an instance before experimenting; **auto-backup of saves** (.zip) before every launch (`auto_backup_saves` in config.json).
+- **JVM presets** — Default / Balanced / Aikar's Flags / Low-End PC / Generational ZGC, no manual flags needed.
+- **Optimization checkbox** on profile creation — auto-installs Sodium + Lithium (Fabric/Quilt) or Embeddium (Forge/NeoForge).
+- **.mrpack** support (plain ZIP + modrinth.index.json) and **PNG skin upload** with 2D/3D preview + offline CustomSkinLoader.
+- **Java** — auto-download Temurin **Java 8 / 17 / 21** via Adoptium, or use your own java.exe.
+- Launch params: game dir, window resolution, JVM args, dev console.
 - Visible styled scrollbars everywhere; version picker lists all available Minecraft versions.
 - Animated splash screen with Nether Wastes background while the launcher boots.
 - Mod icons are cached in memory only (nothing is written to disk).

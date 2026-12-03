@@ -18,6 +18,12 @@ from PIL import Image, UnidentifiedImageError
 
 import paths
 
+try:
+    import httpx
+    _HTTP = httpx
+except ImportError:
+    _HTTP = requests
+
 
 logger = logging.getLogger("mod_manager")
 
@@ -125,19 +131,30 @@ def hashes_match(path: str | Path, expected_hashes: dict) -> bool:
     return all(digests[name].hexdigest().lower() == checksum for name, checksum in supported.items())
 
 
+PROJECT_DIRS = {
+    "mod": "mods",
+    "shader": "shaderpacks",
+    "resourcepack": "resourcepacks",
+    "datapack": "datapacks",
+}
+
+
 def search_mods(query: str, game_version: str, loader: str, limit: int = 20, offset: int = 0,
-                category: str | None = None, index: str = "relevance") -> list[dict]:
-    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s category=%s index=%s",
-                query, game_version, loader, limit, offset, category, index)
+                category: str | None = None, index: str = "relevance",
+                project_type: str = "mod") -> list[dict]:
+    logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s category=%s index=%s type=%s",
+                query, game_version, loader, limit, offset, category, index, project_type)
     loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
     if loader not in loader_ids:
         raise ValueError("Choose a supported mod loader.")
-    facets = [[f"versions:{game_version}"], [f"categories:{loader.lower()}"]]
+    facets = [[f"versions:{game_version}"], [f"project_type:{project_type}"]]
+    if project_type == "mod":
+        facets.append([f"categories:{loader.lower()}"])
     if category and category != "All":
         facets.append([f"categories:{category.lower()}"])
     if index not in {"relevance", "downloads", "follows", "newest", "updated"}:
         index = "relevance"
-    response = requests.get(
+    response = _HTTP.get(
         f"{API}/search",
         params={
             "query": query.strip(),
@@ -158,7 +175,7 @@ def fetch_project(project_id: str) -> dict:
     """Fetch full project details (title, description, icon, downloads, categories)."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
         raise ValueError("Invalid Modrinth project identifier.")
-    response = requests.get(
+    response = _HTTP.get(
         f"{API}/project/{project_id}",
         headers={"User-Agent": USER_AGENT},
         timeout=20,
@@ -182,7 +199,7 @@ def fetch_project_versions(project_id: str, game_version: str | None = None,
         loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
         if loader in loader_ids:
             params["loaders"] = json.dumps([loader_ids[loader]])
-    response = requests.get(
+    response = _HTTP.get(
         f"{API}/project/{project_id}/version",
         params=params,
         headers={"User-Agent": USER_AGENT},
@@ -194,6 +211,88 @@ def fetch_project_versions(project_id: str, game_version: str | None = None,
 
 
 ICON_CACHE_DIR = paths.writable_dir() / "cache" / "neolauncher" / "icons"
+
+CURSEFORGE_API = "https://api.curseforge.com/v1"
+CURSEFORGE_MOD_CLASS = 6
+
+
+def curseforge_headers(api_key: str) -> dict:
+    return {"x-api-key": api_key, "Accept": "application/json"}
+
+
+def search_curseforge(query: str, game_version: str, loader: str, api_key: str,
+                      limit: int = 20, offset: int = 0) -> list[dict]:
+    """Search CurseForge mods. Requires a CurseForge API key (config curseforge_api_key)."""
+    if not api_key:
+        raise RuntimeError("CurseForge API key is not set (config.json: curseforge_api_key).")
+    loader_ids = {"Fabric": 4, "Forge": 1, "Quilt": 5, "NeoForge": 6}
+    if loader not in loader_ids:
+        raise ValueError("Choose a supported mod loader.")
+    params = {
+        "gameId": 432,
+        "classId": CURSEFORGE_MOD_CLASS,
+        "searchFilter": query.strip(),
+        "gameVersion": game_version,
+        "modLoaderType": loader_ids[loader],
+        "pageSize": min(max(limit, 1), 50),
+        "index": max(offset, 0),
+    }
+    response = _HTTP.get(
+        f"{CURSEFORGE_API}/mods/search",
+        params=params,
+        headers=curseforge_headers(api_key),
+        timeout=20,
+    )
+    response.raise_for_status()
+    data = response.json().get("data", [])
+    hits = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        hits.append({
+            "project_id": str(item.get("id", "")),
+            "title": item.get("name", "Unknown"),
+            "slug": str(item.get("slug", "")),
+            "author": item.get("authors", [{}])[0].get("name", "Unknown") if item.get("authors") else "Unknown",
+            "description": item.get("summary", ""),
+            "icon_url": item.get("logo", {}).get("thumbnailUrl", "") if item.get("logo") else "",
+            "downloads": int(item.get("downloadCount", 0)),
+            "categories": [],
+            "game_versions": [],
+            "loaders": [],
+            "source": "curseforge",
+        })
+    return hits
+
+
+def install_curseforge_mod(mod_id: str, game_version: str, loader: str,
+                           game_dir: str | Path, api_key: str,
+                           progress: Callable[[int, int], None] | None = None) -> Path:
+    """Download the newest CurseForge file for a mod into the instance mods folder."""
+    if not api_key:
+        raise RuntimeError("CurseForge API key is not set.")
+    if not re.fullmatch(r"\d{1,12}", str(mod_id)):
+        raise ValueError("Invalid CurseForge mod id.")
+    response = _HTTP.get(
+        f"{CURSEFORGE_API}/mods/{mod_id}/files",
+        params={"gameVersion": game_version, "pageSize": 50},
+        headers=curseforge_headers(api_key),
+        timeout=20,
+    )
+    response.raise_for_status()
+    files = response.json().get("data", [])
+    if not files:
+        raise RuntimeError("CurseForge has no file for this mod and version.")
+    file_info = files[0]
+    download_url = file_info.get("downloadUrl")
+    if not download_url:
+        raise RuntimeError("CurseForge did not provide a download URL.")
+    filename = Path(urlparse(download_url).path).name or f"curseforge-{mod_id}.jar"
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename)
+    if not filename.lower().endswith(".jar"):
+        filename += ".jar"
+    destination = _project_subdir(game_dir, "mod") / filename
+    return download_file(download_url, destination, None, progress=progress)
 
 
 def cached_icon_path(project_id: str) -> Path:
@@ -254,52 +353,90 @@ def fetch_project_icon(url: str) -> bytes:
             raise ValueError(f"Failed to safely read cover image: {exc}") from exc
 
 
+def _project_subdir(game_dir: str | Path, project_type: str) -> Path:
+    name = PROJECT_DIRS.get(project_type, "mods")
+    root = Path(game_dir).expanduser().resolve()
+    target = root / name
+    junction_check = getattr(target, "is_junction", None)
+    if target.is_symlink() or (callable(junction_check) and junction_check()):
+        raise RuntimeError("Refusing to use symlink directory for project files.")
+    if target.exists():
+        if not target.is_dir() or target.resolve().parent != root:
+            raise RuntimeError("Unsafe project directory.")
+    else:
+        target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def install_mod(
     project_id: str,
     game_version: str,
     loader: str,
     game_dir: str | Path,
     progress: Callable[[int, int], None] | None = None,
+    project_type: str = "mod",
+    _depth: int = 0,
 ) -> Path:
-    logger.info("Installing mod: project=%s version=%s loader=%s game_dir=%s",
-                project_id, game_version, loader, game_dir)
+    logger.info("Installing %s: project=%s version=%s loader=%s game_dir=%s",
+                project_type, project_id, game_version, loader, game_dir)
+    if _depth > 4:
+        raise RuntimeError("Dependency chain too deep; installation aborted.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
-        raise ValueError("Invalid Modrinth mod identifier.")
+        raise ValueError("Invalid Modrinth project identifier.")
     loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
-    if loader not in loader_ids:
-        raise ValueError("Mods are available only for modified profiles.")
-    response = requests.get(
+    params = {
+        "game_versions": json.dumps([game_version]),
+    }
+    if project_type == "mod":
+        if loader not in loader_ids:
+            raise ValueError("Mods are available only for modified profiles.")
+        params["loaders"] = json.dumps([loader_ids[loader]])
+    response = _HTTP.get(
         f"{API}/project/{project_id}/version",
-        params={
-            "game_versions": json.dumps([game_version]),
-            "loaders": json.dumps([loader_ids[loader]]),
-        },
+        params=params,
         headers={"User-Agent": USER_AGENT},
         timeout=20,
     )
     response.raise_for_status()
     versions = response.json()
     if not versions:
-        raise RuntimeError("Modrinth has no file for this mod for the selected version and loader.")
-    files = versions[0].get("files", [])
+        raise RuntimeError("Modrinth has no file for this project for the selected version.")
+    version_data = versions[0]
+    files = version_data.get("files", [])
     file_info = next((item for item in files if item.get("primary")), files[0] if files else None)
     if not file_info or not file_info.get("url"):
         raise RuntimeError("Modrinth did not provide a file for download.")
     hashes = file_info.get("hashes", {})
     if not isinstance(hashes, dict) or not any(isinstance(hashes.get(name), str) for name in ("sha512", "sha1")):
-        raise RuntimeError("Mod file has no SHA-1/SHA-512 checksum; installation rejected.")
+        raise RuntimeError("Project file has no SHA-1/SHA-512 checksum; installation rejected.")
     filename = Path(urlparse(file_info["url"]).path).name
-    if not filename.lower().endswith(".jar"):
-        raise RuntimeError("Modrinth returned a file that is not a JAR mod.")
+    expected_ext = ".jar" if project_type == "mod" else ".zip"
+    if not filename.lower().endswith(expected_ext):
+        raise RuntimeError(f"Modrinth returned a file that is not a {expected_ext} {project_type}.")
     filename = re.sub(r"[^A-Za-z0-9._ -]", "_", filename)
-    destination = mods_directory(game_dir) / filename
+    destination = _project_subdir(game_dir, project_type) / filename
     if destination.exists():
         if destination.is_symlink() or destination.resolve().parent != destination.parent.resolve():
-            raise ValueError("Existing mod file is a symlink or exits the instance.")
+            raise ValueError("Existing project file is a symlink or exits the instance.")
         if hashes_match(destination, hashes):
-            return destination
-        destination.unlink()
-    return download_file(file_info["url"], destination, hashes, progress=progress)
+            installed = destination
+        else:
+            destination.unlink()
+            installed = download_file(file_info["url"], destination, hashes, progress=progress)
+    else:
+        installed = download_file(file_info["url"], destination, hashes, progress=progress)
+    for dependency in version_data.get("dependencies", []):
+        if not isinstance(dependency, dict):
+            continue
+        if dependency.get("dependency_type") != "required":
+            continue
+        dep_id = str(dependency.get("project_id", ""))
+        if dep_id and dep_id != project_id:
+            try:
+                install_mod(dep_id, game_version, loader, game_dir, progress, project_type, _depth + 1)
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning("Failed to install dependency %s: %s", dep_id, exc)
+    return installed
 
 
 def list_mods(game_dir: str | Path) -> list[Path]:
