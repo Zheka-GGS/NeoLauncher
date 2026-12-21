@@ -56,6 +56,20 @@ jobs:
         shell: pwsh
         run: python -m unittest discover -s tests -v
 
+      - name: Verify bundled resources
+        shell: pwsh
+        run: |
+          foreach ($required in @(
+            "icons/program_icon/sga_n.ico",
+            "icons/program_icon/sga_n.png",
+            "music/background/1-07_-haggstrom.mp3",
+            "music/system/teleport.mp3"
+          )) {
+            if (-not (Test-Path $required)) {
+              throw "Required build resource is missing: $required"
+            }
+          }
+
   build-windows:
     name: Build Windows executable
     needs: validate

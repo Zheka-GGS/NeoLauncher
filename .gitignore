@@ -10,9 +10,6 @@ dist/
 *.log
 neolauncher.log
 
-# Derived assets (generated from source PNGs)
-icons/program_icon/sga_n.ico
-
 # OS
 .DS_Store
 Thumbs.db
