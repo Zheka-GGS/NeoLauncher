@@ -1,17 +1,33 @@
-name: Build NeoLauncher EXE
+name: Validate and Build NeoLauncher
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
-      - 'v*' # Запуск сборки при создании тега, например v1.0.0
-  workflow_dispatch: # Позволяет запускать сборку вручную кнопкой в GitHub
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: neolauncher-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
 
 jobs:
-  build-windows:
+  validate:
+    name: Validate Python sources
     runs-on: windows-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -20,28 +36,86 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-          cache: 'pip'
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
 
       - name: Install dependencies
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
+          python -m pip check
 
-      - name: Build EXE with PyInstaller
+      - name: Compile Python sources
+        shell: pwsh
+        run: python -m compileall -q .
+
+      - name: Run unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+  build-windows:
+    name: Build Windows executable
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+
+      - name: Install build dependencies
+        shell: pwsh
         run: |
-          python -m PyInstaller --onefile --windowed --name NeoLauncher --add-data "icons;icons" --add-data "music;music" --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.QtQuick --exclude-module PyQt6.QtQml --exclude-module PyQt6.Qt3DCore --exclude-module PyQt6.QtPdf main.py
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller>=6.11,<7"
+          python -m pip check
 
-      - name: Upload EXE artifact
+      - name: Build Windows EXE
+        shell: pwsh
+        run: python -m PyInstaller --clean --noconfirm NeoLauncher.spec
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "dist/NeoLauncher.exe"
+          if ($exe -eq $null) { throw "dist/NeoLauncher.exe was not created" }
+          $file = Get-Item $exe
+          if ($file.Length -lt 10MB) { throw "Executable is unexpectedly small: $($file.Length) bytes" }
+          $hash = Get-FileHash -Algorithm SHA256 $exe
+          "$($hash.Hash.ToLower())  NeoLauncher.exe" | Set-Content -Encoding ASCII "dist/SHA256SUMS.txt"
+          Write-Host "Built NeoLauncher.exe ($($file.Length) bytes)"
+          Write-Host "SHA256: $($hash.Hash)"
+
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NeoLauncher-Windows
-          path: dist/NeoLauncher.exe
+          name: NeoLauncher-Windows-x64
+          path: |
+            dist/NeoLauncher.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/NeoLauncher.exe
+          files: |
+            dist/NeoLauncher.exe
+            dist/SHA256SUMS.txt
           generate_release_notes: true

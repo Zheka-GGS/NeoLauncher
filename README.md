@@ -1,5 +1,7 @@
 # NeoLauncher
 
+[![Validate and Build NeoLauncher](https://github.com/Zheka-GGS/NeoLauncher/actions/workflows/build.yml/badge.svg)](https://github.com/Zheka-GGS/NeoLauncher/actions/workflows/build.yml)
+
 NeoLauncher is a Minecraft launcher with a modern dark interface inspired by popular mod catalog websites (Modrinth, Tracker) and modern launchers. It works without a license account (offline profile) and supports mods, modpacks, skins and automatic Java installation.
 
 ## Interface
