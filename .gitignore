@@ -5,7 +5,6 @@ config.json
 # Build artifacts
 build/
 dist/
-*.spec
 
 # Logs
 *.log

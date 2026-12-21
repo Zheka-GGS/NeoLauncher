@@ -111,6 +111,14 @@ python -m PyInstaller --onefile --windowed --name NeoLauncher --add-data "icons;
 
 The result is `dist/NeoLauncher.exe` (single file, no extra folders needed).
 
+## GitHub Actions
+
+Every push to `main` or `master`, pull request and version tag automatically
+validates Python syntax and runs the unit tests. Non-PR builds package the
+Windows executable, verify that it exists and exceeds 10 MB, generate a SHA-256
+checksum and upload `NeoLauncher-Windows-x64` as an artifact. Tags such as
+`v2.0.0` also publish the EXE and checksum in a GitHub release.
+
 ## Note
 
 Mods are third-party executable code. Install only mods and modpacks you trust. NeoLauncher is not responsible for the content of downloaded files.

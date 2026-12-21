@@ -87,13 +87,42 @@ jobs:
 
       - name: Build Windows EXE
         shell: pwsh
-        run: python -m PyInstaller --clean --noconfirm NeoLauncher.spec
+        run: |
+          python -m PyInstaller `
+            --clean `
+            --noconfirm `
+            --onefile `
+            --windowed `
+            --name NeoLauncher `
+            --icon "icons/program_icon/sga_n.ico" `
+            --add-data "icons;icons" `
+            --add-data "music;music" `
+            --hidden-import httpx `
+            --hidden-import minecraft_launcher_lib `
+            --exclude-module PyQt6.QtWebEngineCore `
+            --exclude-module PyQt6.QtQuick `
+            --exclude-module PyQt6.QtQml `
+            --exclude-module PyQt6.Qt3DCore `
+            --exclude-module PyQt6.QtPdf `
+            --exclude-module tensorflow `
+            --exclude-module torch `
+            --exclude-module keras `
+            --exclude-module numpy `
+            --exclude-module pandas `
+            --exclude-module scipy `
+            --exclude-module matplotlib `
+            --exclude-module pyarrow `
+            --exclude-module sqlalchemy `
+            --exclude-module lxml `
+            --exclude-module IPython `
+            --exclude-module pytest `
+            main.py
 
       - name: Verify executable
         shell: pwsh
         run: |
+          if (-not (Test-Path "dist/NeoLauncher.exe")) { throw "dist/NeoLauncher.exe was not created" }
           $exe = Resolve-Path "dist/NeoLauncher.exe"
-          if ($exe -eq $null) { throw "dist/NeoLauncher.exe was not created" }
           $file = Get-Item $exe
           if ($file.Length -lt 10MB) { throw "Executable is unexpectedly small: $($file.Length) bytes" }
           $hash = Get-FileHash -Algorithm SHA256 $exe
