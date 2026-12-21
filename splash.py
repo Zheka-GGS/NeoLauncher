@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPixmap
@@ -10,13 +9,13 @@ from PyQt6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 import paths
 
-END_BG = "#050508"
-END_PANEL = "#0f0f1a"
-END_PORTAL = "#bc13fe"
-END_CHORUS = "#7a0ec7"
-END_TEXT = "#e8eaf6"
-END_MUTED = "#8a8a9e"
-END_BORDER = "#2d1b4d"
+END_BG = "#0b0b12"
+END_PANEL = "#12121c"
+END_PORTAL = "#00d4aa"
+END_CHORUS = "#009e7c"
+END_TEXT = "#e9e9f2"
+END_MUTED = "#8a8a9d"
+END_BORDER = "#24243a"
 
 
 class SplashPanel(QFrame):
@@ -27,7 +26,7 @@ class SplashPanel(QFrame):
         self._background = background
         self.setStyleSheet(
             f"QFrame {{ background-color: transparent; border: 1px solid {END_BORDER};"
-            f" border-radius: 20px; }}"
+            f" border-radius: 10px; }}"
         )
 
     def paintEvent(self, event) -> None:
@@ -77,9 +76,9 @@ class SplashScreen(QWidget):
         logo.setFixedSize(72, 72)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet(
-            f"QLabel {{ color: #14142b; font-size: 40px; font-weight: 900;"
-            f" background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {END_PORTAL}, stop:1 {END_CHORUS});"
-            f" border-radius: 18px; }}"
+            f"QLabel {{ color: #0d0d16; font-size: 40px; font-weight: 900;"
+            f" background: {END_PORTAL};"
+            f" border-radius: 10px; }}"
         )
         p_layout.addWidget(logo, alignment=Qt.AlignmentFlag.AlignCenter)
         p_layout.addSpacing(8)
@@ -110,8 +109,7 @@ class SplashScreen(QWidget):
         self.bar.setStyleSheet(
             f"QProgressBar {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
             f" border-radius: 3px; height: 6px; }}"
-            f"QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-            f" stop:0 {END_PORTAL}, stop:1 {END_CHORUS}); border-radius: 3px; }}"
+            f"QProgressBar::chunk {{ background: {END_PORTAL}; border-radius: 3px; }}"
         )
         p_layout.addWidget(self.bar)
 

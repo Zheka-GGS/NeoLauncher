@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+from datetime import datetime
 import uuid
 import zipfile
 from pathlib import Path
@@ -75,6 +76,14 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
         for record in registry
         if isinstance(record.get("override_for"), str)
     }
+    extras: dict[str, dict] = {}
+    for record in registry:
+        rid = record.get("id")
+        if isinstance(rid, str) and not record.get("override_for"):
+            merged = extras.setdefault(rid, {})
+            for field in ("ram_gb", "skin_path"):
+                if record.get(field) not in (None, ""):
+                    merged[field] = record[field]
     profiles = []
     for version in installed:
         game_version, loader = launcher_core.profile_details(root, version)
@@ -86,6 +95,8 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
             "game_version": game_version,
             "loader": loader,
             "kind": "version",
+            "ram_gb": extras.get(version, {}).get("ram_gb"),
+            "skin_path": extras.get(version, {}).get("skin_path", ""),
         })
     for record in registry:
         instance_id = record["id"]
@@ -105,6 +116,8 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
             "runtime_missing": runtime_missing,
             "project_id": str(record.get("project_id", "")),
             "pack_version": str(record.get("pack_version", "")),
+            "ram_gb": record.get("ram_gb", extras.get(instance_id, {}).get("ram_gb")),
+            "skin_path": str(record.get("skin_path") or extras.get(instance_id, {}).get("skin_path", "")),
         })
     return sorted(profiles, key=lambda profile: (profile["kind"] != "modpack", profile["name"].lower()))
 
@@ -146,7 +159,7 @@ def rename_profile(game_dir: str | Path, profile_id: str, new_name: str) -> str:
     logger.info("Renaming profile: game_dir=%s profile_id=%s name=%s", game_dir, profile_id, new_name)
     name = str(new_name).strip()[:120]
     if not name:
-        raise ValueError("Назва профілю не може бути порожньою.")
+        raise ValueError("Profile name cannot be empty.")
     root = Path(game_dir).expanduser().resolve()
     records = _read_registry(root)
     for record in records:
@@ -390,6 +403,11 @@ def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dic
     root = Path(game_dir).expanduser().resolve()
     name = str(new_name).strip()[:120] or f"{profile['name']} copy"
     source_dir = profile_directory(root, profile)
+    if not source_dir.is_dir():
+        raise FileNotFoundError("Source instance directory does not exist.")
+    for item in source_dir.rglob("*"):
+        if _is_link_or_junction(item):
+            raise RuntimeError("Cannot duplicate a profile containing symlinks or junctions.")
     new_id = f"copy-{uuid.uuid4().hex[:8]}"
     target_dir = root / "profiles" / new_id
     if target_dir.exists():
@@ -406,6 +424,8 @@ def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dic
     }
     if profile.get("ram_gb"):
         record["ram_gb"] = profile["ram_gb"]
+    if profile.get("skin_path"):
+        record["skin_path"] = profile["skin_path"]
     records = _read_registry(root)
     records.append(record)
     _write_registry(root, records)
@@ -419,8 +439,14 @@ def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | 
     instance_dir = profile_directory(root, profile)
     saves = instance_dir / "saves"
     target_dir = Path(backups_dir) if backups_dir else root / "backups"
+    junction_check = getattr(target_dir, "is_junction", None)
+    if target_dir.is_symlink() or (callable(junction_check) and junction_check()):
+        raise RuntimeError("Backup directory cannot be a symlink or junction.")
+    if target_dir.exists() and not target_dir.is_dir():
+        raise RuntimeError("Backup directory path is not a directory.")
     target_dir.mkdir(parents=True, exist_ok=True)
-    archive = target_dir / f"{profile['id']}-saves.zip"
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    archive = target_dir / f"{profile['id']}-saves-{timestamp}.zip"
     count = 0
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
         if saves.is_dir():

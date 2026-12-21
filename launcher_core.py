@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -263,6 +264,22 @@ def build_command(
         ram_gb = min(32, max(2, int(ram_gb)))
     except (TypeError, ValueError):
         ram_gb = 4
+    try:
+        width_value = int(width)
+        height_value = int(height)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Window width and height must be integers.") from exc
+    if width_value or height_value:
+        if not width_value or not height_value:
+            raise ValueError("Window width and height must both be set.")
+        if not (320 <= width_value <= 7680 and 240 <= height_value <= 4320):
+            raise ValueError("Window size must be between 320x240 and 7680x4320.")
+    parsed_jvm_args: list[str] = []
+    if jvm_args and jvm_args.strip():
+        try:
+            parsed_jvm_args = shlex.split(jvm_args, posix=True)
+        except ValueError as exc:
+            raise ValueError(f"Invalid JVM arguments: {exc}") from exc
     options = {
         "username": username,
         "uuid": offline_uuid(username),
@@ -273,8 +290,7 @@ def build_command(
         "jvmArguments": [f"-Xmx{ram_gb}G", "-Xms1G"],
         "executablePath": java_executable(java_path),
     }
-    if jvm_args and jvm_args.strip():
-        options["jvmArguments"].extend(jvm_args.split())
+    options["jvmArguments"].extend(parsed_jvm_args)
     try:
         command = lib.command.get_minecraft_command(version, str(root), options)
     except Exception as exc:
@@ -284,8 +300,8 @@ def build_command(
     result = [str(part) for part in command]
     if java_path:
         result[0] = java_executable(java_path)
-    if width and height:
-        result += ["--width", str(int(width)), "--height", str(int(height))]
+    if width_value and height_value:
+        result += ["--width", str(width_value), "--height", str(height_value)]
     return result
 
 

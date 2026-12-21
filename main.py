@@ -1,13 +1,11 @@
 """Application entry point for NeoLauncher."""
 
 import sys
-import os
 import logging
 import traceback
-from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtGui import QIcon
 
 from gui import (
     NeoLauncherApp,
@@ -17,18 +15,11 @@ from gui import (
     END_PANEL_RAISED,
     END_BORDER,
     END_TEXT,
-    END_MUTED,
     END_PORTAL,
-    END_PORTAL_GLOW,
     END_STONE,
-    END_STONE_DIM,
     END_CHORUS,
     END_DANGER,
     END_DANGER_BG,
-    END_DANGER_BG_HOVER,
-    END_CONSOLE_BG,
-    END_DISABLED_BG,
-    END_DISABLED_FG,
 )
 import paths
 
@@ -116,7 +107,7 @@ def main() -> None:
                 height: 4px;
             }}
             QProgressBar::chunk {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {END_PORTAL}, stop:1 {END_CHORUS});
+                background: {END_PORTAL};
                 border-radius: 2px;
             }}
             QScrollArea {{ border: none; background: transparent; }}

@@ -59,6 +59,9 @@ python main.py
 - **Optimization checkbox** on profile creation — auto-installs Sodium + Lithium (Fabric/Quilt) or Embeddium (Forge/NeoForge).
 - **.mrpack** support (plain ZIP + modrinth.index.json) and **PNG skin upload** with 2D/3D preview + offline CustomSkinLoader.
 - **Java** — auto-download Temurin **Java 8 / 17 / 21** via Adoptium, or use your own java.exe.
+- **Settings** — in-launcher config editor: username, game dir, RAM, Java path, CurseForge API key, music/SFX toggles, auto-backup; **Clean Junk Now** (fast PC cleanup) and **Uninstall NeoLauncher** (removes all mods/instances/Minecraft first, then self-deletes).
+- **Per-profile skins** — each instance stores its own skin (2D texture + head preview, Classic/Slim) via CustomSkinLoader in the instance folder.
+- **Mods enable/disable** — installed mods list shows Enabled/Disabled badges with one-click toggle (`.jar` ↔ `.jar.disabled`).
 - Launch params: game dir, window resolution, JVM args, dev console.
 - Visible styled scrollbars everywhere; version picker lists all available Minecraft versions.
 - Animated splash screen with Nether Wastes background while the launcher boots.

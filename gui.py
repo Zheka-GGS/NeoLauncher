@@ -9,6 +9,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -17,9 +18,7 @@ from pathlib import Path
 import requests
 from PIL import Image
 from PyQt6.QtCore import (
-    QEasingCurve,
     QObject,
-    QPropertyAnimation,
     Qt,
     QThread,
     QTimer,
@@ -33,7 +32,6 @@ from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -43,8 +41,10 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QMenu,
     QScrollArea,
     QSizePolicy,
+    QTextEdit,
     QSlider,
     QStackedWidget,
     QVBoxLayout,
@@ -68,23 +68,23 @@ USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 LOADERS = ("Vanilla", "Fabric", "Forge", "NeoForge", "Quilt")
 MOD_LOADERS = ("Fabric", "Forge", "NeoForge", "Quilt")
 
-END_BG = "#050508"
-END_PANEL = "#0f0f1a"
-END_PANEL_RAISED = "#1a1a2e"
-END_BORDER = "#2d1b4d"
-END_TEXT = "#e8eaf6"
-END_MUTED = "#8a8a9e"
-END_PORTAL = "#bc13fe"
-END_PORTAL_GLOW = "#d336ff"
-END_STONE = "#d8c7a8"
-END_STONE_DIM = "#8e7d61"
-END_CHORUS = "#7a0ec7"
-END_DANGER = "#ffaaaa"
-END_DANGER_BG = "#3a1a1a"
-END_DANGER_BG_HOVER = "#5a2a2a"
-END_CONSOLE_BG = "#040407"
-END_DISABLED_BG = "#2a2a40"
-END_DISABLED_FG = "#555566"
+END_BG = "#0b0b12"
+END_PANEL = "#12121c"
+END_PANEL_RAISED = "#1b1b29"
+END_BORDER = "#24243a"
+END_TEXT = "#e9e9f2"
+END_MUTED = "#8a8a9d"
+END_PORTAL = "#00d4aa"
+END_PORTAL_GLOW = "#3df0c8"
+END_STONE = "#c9c9d4"
+END_STONE_DIM = "#9a9aa6"
+END_CHORUS = "#009e7c"
+END_DANGER = "#ff6b6b"
+END_DANGER_BG = "#2a1a1a"
+END_DANGER_BG_HOVER = "#3d2626"
+END_CONSOLE_BG = "#07070c"
+END_DISABLED_BG = "#1b1b29"
+END_DISABLED_FG = "#5a5a6e"
 GITHUB_REPO = "Zheka-GGS/NeoLauncher"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}"
 CURRENT_VERSION = "2.0.0"
@@ -188,7 +188,7 @@ class EndButton(QPushButton):
             self._text_color = END_TEXT
         elif self.variant == "stone":
             self._base_color = END_STONE
-            self._hover_color = "#e4d3b8"
+            self._hover_color = END_STONE_DIM
             self._text_color = "#1a1a12"
         else:
             self._base_color = END_PORTAL
@@ -212,8 +212,8 @@ class EndButton(QPushButton):
                 background-color: {self._hover_color};
             }}
             QPushButton:disabled {{
-                background-color: #2a2a40;
-                color: #555566;
+                background-color: {END_DISABLED_BG};
+                color: {END_DISABLED_FG};
             }}
         """
 
@@ -242,16 +242,11 @@ class EndPanel(QFrame):
             f"""
             QFrame {{
                 background-color: {bg};
-                border-radius: 10px;
+                border-radius: 8px;
             }}
             """
         )
-        if raised:
-            effect = QGraphicsDropShadowEffect(self)
-            effect.setBlurRadius(16)
-            effect.setColor(QColor("#000000"))
-            effect.setOffset(0, 4)
-            self.setGraphicsEffect(effect)
+
 
 
 class EndLabel(QLabel):
@@ -287,8 +282,7 @@ class IconLabel(QLabel):
         super().__init__(initial, parent)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet(
-            f"background-color: {END_PANEL_RAISED}; color: {END_PORTAL}; "
-            f"border-radius: 8px; border: 1px solid {END_PORTAL}; font-size: 20px; font-weight: bold;"
+            f"background: transparent; color: {END_PORTAL}; border: none; font-size: 20px; font-weight: bold;"
         )
 
     def set_image(self, pixmap: QPixmap) -> None:
@@ -317,9 +311,11 @@ class MinecraftLauncherApp(QMainWindow):
         self.skin_texture_image = None
         self.skin_head_image = None
         self.nav_buttons: dict[str, list[EndButton]] = {
-            key: [] for key in ("home", "profiles", "mods", "packs", "java", "updates", "achievements")
+            key: [] for key in ("home", "profiles", "skin", "mods", "packs", "java", "updates", "achievements", "settings")
         }
         self._current_thread = None
+        self._current_worker = None
+        self._task_watchdog = None
         self._last_update_check = 0
         self.version_type = "release"
         self.mod_category = "All"
@@ -363,13 +359,22 @@ class MinecraftLauncherApp(QMainWindow):
         self.pack_has_more = True
         self.pack_search_params = None
         self._pack_append_next = False
+        self._mod_loading = False
+        self._pack_loading = False
+        self._mod_scroll_timer = None
+        self._pack_scroll_timer = None
+        self._mod_search_timer = None
+        self._pack_search_timer = None
         self.mod_project_type = "mod"
         self.mod_source = "modrinth"
         self._icon_mem_cache = {}
+        self._icon_inflight = set()
         self._storage_cache = {"value": None, "at": 0.0}
         self._installed_mods_profile = ""
         self._achievements_dirty = True
         self._last_page_switch = 0.0
+        self._log_lines = deque(maxlen=500)
+        self._versions_cache = {}
         self._build_shell()
         self._build_pages()
         self._show_page("home")
@@ -431,7 +436,12 @@ class MinecraftLauncherApp(QMainWindow):
     def _scale_primary_bg(self) -> None:
         if not hasattr(self, "_bg_primary"):
             return
-        pixmap = QPixmap(str(self._icon_dir / "Ender_Wilds.png"))
+        if getattr(self, "_bg_last_size", None) == self.size():
+            return
+        self._bg_last_size = self.size()
+        if not hasattr(self, "_bg_primary_src") or self._bg_primary_src is None:
+            self._bg_primary_src = QPixmap(str(self._icon_dir / "Ender_Wilds.png"))
+        pixmap = self._bg_primary_src
         if pixmap.isNull():
             return
         self._bg_primary.resize(self.size())
@@ -439,17 +449,20 @@ class MinecraftLauncherApp(QMainWindow):
             pixmap.scaled(
                 self.size(),
                 Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
+                Qt.TransformationMode.FastTransformation,
             )
         )
 
     def _position_secondary_bg(self) -> None:
         if not hasattr(self, "_bg_secondary"):
             return
-        sec_pixmap = QPixmap(str(self._icon_dir / "Nether_Wastes.png"))
+        if getattr(self, "_bg_last_size", None) != self.size():
+            return
+        if not hasattr(self, "_bg_secondary_src") or self._bg_secondary_src is None:
+            self._bg_secondary_src = QPixmap(str(self._icon_dir / "Nether_Wastes.png"))
+        sec_pixmap = self._bg_secondary_src
         if sec_pixmap.isNull():
             return
-        # Secondary image: ~30% of window width, keep aspect ratio
         target_w = int(self.width() * 0.30)
         target_h = int(target_w * sec_pixmap.height() / max(sec_pixmap.width(), 1))
         if target_h > int(self.height() * 0.40):
@@ -458,7 +471,7 @@ class MinecraftLauncherApp(QMainWindow):
         scaled = sec_pixmap.scaled(
             target_w, target_h,
             Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
+            Qt.TransformationMode.FastTransformation,
         )
         self._bg_secondary.resize(scaled.size())
         self._bg_secondary.setPixmap(scaled)
@@ -469,11 +482,10 @@ class MinecraftLauncherApp(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if getattr(self, "_bg_last_size", None) == self.size():
+            return
         self._scale_primary_bg()
         self._position_secondary_bg()
-        # Re-position secondary overlay
-        if hasattr(self, "_bg_secondary") and self._bg_secondary.pixmap():
-            self._position_secondary_bg()
 
     def _load_config(self) -> None:
         self.config_data = {
@@ -505,6 +517,11 @@ class MinecraftLauncherApp(QMainWindow):
         
         # ── Migrate legacy single-account to multi-account ──────────
         accounts = self.config_data.get("accounts", [])
+        if not isinstance(accounts, list):
+            accounts = []
+            self.config_data["accounts"] = accounts
+        accounts = [account for account in accounts if isinstance(account, dict)]
+        self.config_data["accounts"] = accounts
         if not accounts and self.config_data.get("username"):
             legacy_uuid = str(hashlib.md5(("OfflinePlayer:" + str(self.config_data["username"])).encode()).hexdigest())
             accounts = [{
@@ -573,6 +590,7 @@ class MinecraftLauncherApp(QMainWindow):
                 self._render_achievements()
 
     def _save_config(self) -> None:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         temporary = CONFIG_FILE.with_name(f".{CONFIG_FILE.name}.{uuid.uuid4().hex}.tmp")
         try:
             temporary.write_text(json.dumps(self.config_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -583,6 +601,8 @@ class MinecraftLauncherApp(QMainWindow):
 
     def _build_shell(self) -> None:
         central = QWidget()
+        central.setStyleSheet("background: transparent;")
+        central.setAutoFillBackground(False)
         self.setCentralWidget(central)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -592,7 +612,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.sidebar = QFrame()
         self.sidebar.setFixedWidth(232)
         self.sidebar.setStyleSheet(
-            f"QFrame {{ background-color: {END_PANEL}; border-right: 1px solid {END_BORDER}; }}"
+            f"QFrame {{ background-color: rgba(18, 18, 28, 0.92); border-right: 1px solid {END_BORDER}; }}"
         )
         side_layout = QVBoxLayout(self.sidebar)
         side_layout.setContentsMargins(16, 22, 16, 18)
@@ -608,13 +628,10 @@ class MinecraftLauncherApp(QMainWindow):
         mark.setFixedSize(40, 40)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mark.setStyleSheet(
-            f"color: #14142b; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {END_PORTAL}, stop:1 {END_CHORUS}); "
-            f"border-radius: 10px; font-size: 22px; font-weight: 900;"
+            f"color: #0d0d16; background-color: {END_PORTAL}; "
+            f"border-radius: 8px; font-size: 22px; font-weight: 900;"
         )
-        logo_effect = QGraphicsDropShadowEffect(mark)
-        logo_effect.setBlurRadius(14)
-        logo_effect.setColor(QColor(END_PORTAL))
-        mark.setGraphicsEffect(logo_effect)
+
         lr_layout.addWidget(mark)
 
         brand_col = QFrame()
@@ -662,9 +679,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         self.sidebar_head = SkinImageLabel("N")
         self.sidebar_head.setFixedSize(40, 40)
-        self.sidebar_head.setStyleSheet(
-            f"background-color: {END_PANEL_RAISED}; border-radius: 10px; border: 1px solid {END_BORDER};"
-        )
+        self.sidebar_head.setStyleSheet("background: transparent; border: none;")
         ah_layout.addWidget(self.sidebar_head)
 
         acc_name_col = QFrame()
@@ -687,7 +702,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         # ── Main column ────────────────────────────────────────────
         main_col = QFrame()
-        main_col.setStyleSheet("background: transparent;")
+        main_col.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
         main_layout = QVBoxLayout(main_col)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
@@ -696,7 +711,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.header = QFrame()
         self.header.setFixedHeight(64)
         self.header.setStyleSheet(
-            f"QFrame {{ background-color: {END_BG}; border-bottom: 1px solid {END_BORDER}; }}"
+            f"QFrame {{ background-color: rgba(11, 11, 18, 0.90); border-bottom: 1px solid {END_BORDER}; }}"
         )
         hlayout = QHBoxLayout(self.header)
         hlayout.setContentsMargins(28, 0, 28, 0)
@@ -716,7 +731,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.status_pill = QLabel("●  CONNECTING…")
         self.status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_pill.setStyleSheet(
-            f"color: {END_PORTAL}; background-color: {END_PANEL_RAISED}; border-radius: 12px; "
+            f"color: {END_PORTAL}; background-color: {END_PANEL_RAISED}; border-radius: 8px; "
             f"padding: 6px 16px; font-size: 11px; font-weight: bold; border: 1px solid {END_PORTAL};"
         )
         hlayout.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -727,19 +742,19 @@ class MinecraftLauncherApp(QMainWindow):
         self.global_progress.setTextVisible(False)
         self.global_progress.setStyleSheet(
             f"QProgressBar {{ background-color: {END_PANEL_RAISED}; border-radius: 2px; height: 4px; }} "
-            f"QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {END_PORTAL}, stop:1 {END_CHORUS}); border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ background: {END_PORTAL}; border-radius: 2px; }}"
         )
         self.global_progress.setValue(0)
         main_layout.addWidget(self.global_progress)
 
         self.view_container = QFrame()
-        self.view_container.setStyleSheet("background: transparent;")
+        self.view_container.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
         view_layout = QVBoxLayout(self.view_container)
         view_layout.setContentsMargins(0, 0, 0, 0)
         view_layout.setSpacing(0)
 
         self.page_stack = QStackedWidget()
-        self.page_stack.setStyleSheet("background: transparent;")
+        self.page_stack.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
         view_layout.addWidget(self.page_stack)
         main_layout.addWidget(self.view_container, stretch=1)
 
@@ -767,7 +782,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         self.log_box = QLabel("")
         self.log_box.setStyleSheet(
-            f"background-color: #040407; color: {END_MUTED}; border-radius: 6px; padding: 10px; "
+            f"background-color: {END_CONSOLE_BG}; color: {END_MUTED}; border-radius: 6px; padding: 10px; "
             f"font-size: 11px; font-family: 'Consolas', 'Monospace'; border: 1px solid {END_BORDER};"
         )
         self.log_box.setWordWrap(True)
@@ -785,12 +800,13 @@ class MinecraftLauncherApp(QMainWindow):
     def _create_nav(self) -> None:
         items = [
             ("home", "Home", "home"),
-            ("profiles", "Profiles", "profiles"),
+            ("profiles", "Character & Profiles", "profiles"),
             ("mods", "Mods", "mods"),
             ("packs", "Modpacks", "packs"),
             ("java", "Java", "java"),
             ("updates", "Updates", "updates"),
             ("achievements", "Achievements", "Book"),
+            ("settings", "Settings", "Command_Block_Minecart"),
         ]
         for key, title, icon_name in items:
             btn_widget = QFrame()
@@ -824,15 +840,16 @@ class MinecraftLauncherApp(QMainWindow):
 
     def _build_pages(self) -> None:
         self.pages = {}
-        for key in ("home", "profiles", "mods", "packs", "java", "updates", "achievements"):
+        for key in ("home", "profiles", "skin", "mods", "packs", "java", "updates", "achievements", "settings"):
             page = QWidget()
-            page.setStyleSheet("background: transparent;")
+            page.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(0, 0, 0, 0)
             page_layout.setSpacing(0)
 
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
+            scroll.viewport().setStyleSheet("background: transparent;")
             scroll.setStyleSheet(
                 f"QScrollArea {{ border: none; background: transparent; }} "
                 f"QScrollBar:vertical {{ background: {END_PANEL}; width: 12px; border-radius: 6px; }} "
@@ -846,7 +863,7 @@ class MinecraftLauncherApp(QMainWindow):
             )
 
             content = QWidget()
-            content.setStyleSheet("background: transparent;")
+            content.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
             content_layout = QVBoxLayout(content)
             content_layout.setContentsMargins(36, 30, 36, 30)
             content_layout.setSpacing(0)
@@ -862,11 +879,13 @@ class MinecraftLauncherApp(QMainWindow):
 
         self._build_home(self._home_content_layout)
         self._build_profiles(self._profiles_content_layout)
+        self._build_skin(self._skin_content_layout)
         self._build_mods(self._mods_content_layout)
         self._build_packs(self._packs_content_layout)
         self._build_java(self._java_content_layout)
         self._build_updates(self._updates_content_layout)
         self._build_achievements(self._achievements_content_layout)
+        self._build_settings(self._settings_content_layout)
 
     def _add_heading(self, layout, title: str, subtitle: str) -> QFrame:
         heading = QFrame()
@@ -902,7 +921,7 @@ class MinecraftLauncherApp(QMainWindow):
             accent = QFrame()
             accent.setFixedSize(4, 18)
             accent.setStyleSheet(
-                f"background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {END_PORTAL}, stop:1 {END_CHORUS});"
+                f"background-color: {END_PORTAL};"
                 f" border-radius: 2px;"
             )
             tr.addWidget(accent)
@@ -929,7 +948,7 @@ class MinecraftLauncherApp(QMainWindow):
             QFrame {{
                 background-color: {END_PANEL};
                 border: 1px solid {END_BORDER};
-                border-radius: 10px;
+                border-radius: 8px;
             }}
             """
         )
@@ -972,12 +991,12 @@ class MinecraftLauncherApp(QMainWindow):
             f"""
             QFrame {{
                 background-color: {END_PANEL_RAISED};
-                border-radius: 14px;
+                border-radius: 8px;
                 border: 1px solid {END_BORDER};
             }}
             QFrame:hover {{
                 border: 1px solid {END_PORTAL};
-                background-color: rgba(122, 14, 199, 0.08);
+                background-color: {END_PANEL_RAISED};
             }}
             """
         )
@@ -1000,7 +1019,7 @@ class MinecraftLauncherApp(QMainWindow):
         icon_label.setFixedSize(56, 56)
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_label.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL}; border-radius: 10px; border: 1px solid {END_BORDER}; }}"
+            f"QLabel {{ background-color: {END_PANEL}; border-radius: 8px; border: 1px solid {END_BORDER}; }}"
         )
         if icon_url:
             self._queue_icon("mod", project_id, icon_url)
@@ -1008,7 +1027,7 @@ class MinecraftLauncherApp(QMainWindow):
         else:
             icon_label.setText(title_text[:1].upper() or "?")
             icon_label.setStyleSheet(
-                f"QLabel {{ background-color: {END_PANEL}; color: {END_PORTAL}; border-radius: 10px;"
+                f"QLabel {{ background-color: {END_PANEL}; color: {END_PORTAL}; border-radius: 8px;"
                 f" border: 1px solid {END_BORDER}; font-size: 24px; font-weight: 800; }}"
             )
         h_layout.addWidget(icon_label)
@@ -1075,12 +1094,12 @@ class MinecraftLauncherApp(QMainWindow):
             f"""
             QFrame {{
                 background-color: {END_PANEL_RAISED};
-                border-radius: 14px;
+                border-radius: 8px;
                 border: 1px solid {END_BORDER};
             }}
             QFrame:hover {{
                 border: 1px solid {END_PORTAL};
-                background-color: rgba(122, 14, 199, 0.08);
+                background-color: {END_PANEL_RAISED};
             }}
             """
         )
@@ -1103,7 +1122,7 @@ class MinecraftLauncherApp(QMainWindow):
         icon_label.setFixedSize(56, 56)
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_label.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL}; border-radius: 10px; border: 1px solid {END_BORDER}; }}"
+            f"QLabel {{ background-color: {END_PANEL}; border-radius: 8px; border: 1px solid {END_BORDER}; }}"
         )
         if icon_url:
             self._queue_icon("pack", project_id, icon_url)
@@ -1111,7 +1130,7 @@ class MinecraftLauncherApp(QMainWindow):
         else:
             icon_label.setText(title_text[:1].upper() or "?")
             icon_label.setStyleSheet(
-                f"QLabel {{ background-color: {END_PANEL}; color: {END_PORTAL}; border-radius: 10px;"
+                f"QLabel {{ background-color: {END_PANEL}; color: {END_PORTAL}; border-radius: 8px;"
                 f" border: 1px solid {END_BORDER}; font-size: 24px; font-weight: 800; }}"
             )
         h_layout.addWidget(icon_label)
@@ -1191,11 +1210,11 @@ class MinecraftLauncherApp(QMainWindow):
             QFrame {{
                 background-color: {END_PANEL};
                 border: 1px solid {END_BORDER};
-                border-radius: 14px;
+                border-radius: 8px;
             }}
             QFrame:hover {{
                 border: 1px solid {END_PORTAL};
-                background-color: rgba(122, 14, 199, 0.08);
+                background-color: {END_PANEL_RAISED};
             }}
             """
         )
@@ -1232,14 +1251,13 @@ class MinecraftLauncherApp(QMainWindow):
         hero.setStyleSheet(
             f"""
             QFrame {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-                    stop:0 #14142b, stop:0.55 #0f0f1a, stop:1 {END_BG});
+                background-color: {END_PANEL_RAISED};
                 border: 1px solid {END_BORDER};
-                border-radius: 18px;
+                border-radius: 8px;
             }}
             """
         )
-        hero.setFixedHeight(260)
+        hero.setFixedHeight(300)
         h_layout = QVBoxLayout(hero)
         h_layout.setContentsMargins(40, 30, 40, 30)
         h_layout.setSpacing(12)
@@ -1277,17 +1295,18 @@ class MinecraftLauncherApp(QMainWindow):
         cta_layout.setContentsMargins(0, 0, 0, 0)
         cta_layout.setSpacing(12)
 
-        self.home_profile_btn = EndButton("Select Profile", variant="secondary")
-        self.home_profile_btn.setFixedHeight(48)
+        self.home_profile_btn = EndButton("Select Instance", variant="secondary")
+        self.home_profile_btn.setFixedHeight(56)
         self.home_profile_btn.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border-radius: 10px; "
+            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border: 1px solid {END_BORDER}; border-radius: 8px; "
             f"color: {END_TEXT}; font-size: 15px; font-weight: bold; text-align: left; padding-left: 20px; }}"
+            f"QPushButton:hover {{ border-color: {END_PORTAL}; background-color: {END_PANEL}; }}"
         )
         self.home_profile_btn.clicked.connect(self._open_profile_menu)
         cta_layout.addWidget(self.home_profile_btn)
 
-        self.play_button = EndButton("▶  Play Minecraft", variant="primary")
-        self.play_button.setFixedSize(200, 48)
+        self.play_button = EndButton("▶  PLAY", variant="primary")
+        self.play_button.setFixedSize(260, 56)
         self.play_button.clicked.connect(self._launch_game)
         cta_layout.addWidget(self.play_button)
 
@@ -1388,7 +1407,7 @@ class MinecraftLauncherApp(QMainWindow):
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setFixedSize(64, 64)
         ico.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 14px; border: none; }}"
+            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; border: none; }}"
         )
         top_layout.addStretch(1)
         top_layout.addWidget(ico, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1430,7 +1449,7 @@ class MinecraftLauncherApp(QMainWindow):
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setFixedSize(56, 56)
         ico.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 12px; border: none; }}"
+            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; border: none; }}"
         )
         top_layout.addStretch(1)
         top_layout.addWidget(ico, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1452,43 +1471,100 @@ class MinecraftLauncherApp(QMainWindow):
         parent_layout.addWidget(card)
 
     def _build_profiles(self, layout) -> None:
-        self._add_section(layout, "Profiles & Skins", "Manage your account, skin and game instances — like KLauncher.")
-        self._build_skin_panel(layout)
+        self._add_heading(
+            layout,
+            "Character & Profiles",
+            "Configure your player identity and manage isolated Minecraft instances.",
+        )
+
+        character_card = EndPanel(raised=True)
+        character_layout = QHBoxLayout(character_card)
+        character_layout.setContentsMargins(24, 20, 24, 20)
+        character_layout.setSpacing(24)
+
+        identity = QFrame()
+        identity.setStyleSheet("background: transparent;")
+        identity_layout = QVBoxLayout(identity)
+        identity_layout.setContentsMargins(0, 0, 0, 0)
+        identity_layout.setSpacing(10)
+
+        identity_title = EndLabel("Offline Character", kind="text")
+        identity_title.setStyleSheet("font-size: 18px; font-weight: 800; background: transparent;")
+        identity_layout.addWidget(identity_title)
+
+        username_label = EndLabel("Player name", kind="muted")
+        username_label.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        identity_layout.addWidget(username_label)
+
+        self.profile_username_input = QLineEdit(str(self.config_data.get("username", "Player")))
+        self.profile_username_input.setFixedHeight(44)
+        self.profile_username_input.setMaxLength(16)
+        self.profile_username_input.setStyleSheet(
+            f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
+            f" border-radius: 8px; padding: 8px 12px; color: {END_TEXT}; font-size: 14px; }}"
+        )
+        identity_layout.addWidget(self.profile_username_input)
+
+        identity_actions = QFrame()
+        identity_actions.setStyleSheet("background: transparent;")
+        ia_layout = QHBoxLayout(identity_actions)
+        ia_layout.setContentsMargins(0, 0, 0, 0)
+        ia_layout.setSpacing(8)
+
+        save_username = EndButton("Save Name", variant="secondary")
+        save_username.setFixedHeight(36)
+        save_username.clicked.connect(self._save_profile_username)
+        ia_layout.addWidget(save_username)
+
+        model_btn = EndButton(str(self.config_data.get("skin_model", "Classic")), variant="ghost")
+        model_btn.setFixedHeight(36)
+        model_btn.clicked.connect(self._skin_model_toggle)
+        self.profile_skin_model_btn = model_btn
+        ia_layout.addWidget(model_btn)
+        ia_layout.addStretch(1)
+        identity_layout.addWidget(identity_actions)
+
+        hint = EndLabel(
+            "3–16 Latin letters, digits or _. Skin settings are stored for this local profile.",
+            kind="muted",
+        )
+        hint.setWordWrap(True)
+        identity_layout.addWidget(hint)
+
+        character_layout.addWidget(identity, stretch=2)
+
+        character_preview = QFrame()
+        character_preview.setStyleSheet("background: transparent;")
+        cp_layout = QVBoxLayout(character_preview)
+        cp_layout.setContentsMargins(0, 0, 0, 0)
+        cp_layout.setSpacing(8)
+
+        self.profile_skin_head = SkinImageLabel("N")
+        self.profile_skin_head.setFixedSize(112, 112)
+        self.profile_skin_head.setStyleSheet("background: transparent; border: none;")
+        cp_layout.addWidget(self.profile_skin_head, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        skin_actions = QFrame()
+        skin_actions.setStyleSheet("background: transparent;")
+        sa_layout = QHBoxLayout(skin_actions)
+        sa_layout.setContentsMargins(0, 0, 0, 0)
+        sa_layout.setSpacing(8)
+        choose = EndButton("Choose PNG", variant="secondary")
+        choose.setFixedHeight(36)
+        choose.clicked.connect(self._select_skin)
+        sa_layout.addWidget(choose)
+        apply = EndButton("Apply Skin", variant="primary")
+        apply.setFixedHeight(36)
+        apply.clicked.connect(self._configure_skin)
+        sa_layout.addWidget(apply)
+        cp_layout.addWidget(skin_actions)
+
+        character_layout.addWidget(character_preview, stretch=3)
+        layout.addWidget(character_card)
         layout.addSpacing(20)
 
-        # ── Quick Stats ─────────────────────────────────────────────
-        stats_row = QFrame()
-        stats_row.setStyleSheet("background: transparent;")
-        stats_layout = QHBoxLayout(stats_row)
-        stats_layout.setContentsMargins(0, 0, 0, 0)
-        stats_layout.setSpacing(16)
+        self._add_section(layout, "Profiles & Instances", "Create, select and maintain isolated game profiles.")
 
-        total_profiles = len(self.profiles)
-        active_profiles = sum(1 for p in self.profiles if p.get("id") == self.selected_profile_id)
-        total_mods = sum(p.get("mods_count", 0) for p in self.profiles)
-
-        self._stat_card(stats_layout, str(total_profiles), "Instances", "Isolated game profiles")
-        self._stat_card(stats_layout, str(active_profiles), "Active", "Currently selected instance")
-        self._stat_card(stats_layout, str(total_mods), "Mods", "Across all instances")
-        self._stat_card(stats_layout, f"{self.config_data.get('ram_gb', 4)} GB", "RAM", "Allocated for JVM")
-
-        layout.addWidget(stats_row)
-        layout.addSpacing(24)
-
-        # ── Quick actions (website-style shortcuts) ────────────────
-        self._add_section(layout, "Quick Actions", "Jump to any section in one click.")
-        quick_row = QFrame()
-        quick_row.setStyleSheet("background: transparent;")
-        q_layout = QHBoxLayout(quick_row)
-        q_layout.setContentsMargins(0, 0, 0, 0)
-        q_layout.setSpacing(14)
-
-        self._quick_action_card(q_layout, "Mods", "Search and install mods", "mods", "mods")
-        self._quick_action_card(q_layout, "Modpacks", "Ready-made .mrpack packs", "packs", "packs")
-        self._quick_action_card(q_layout, "Java", "Runtime download", "java", "java")
-        self._quick_action_card(q_layout, "Achievements", "Your progress and rewards", "Book", "achievements")
-        layout.addWidget(quick_row)
-        layout.addSpacing(24)
 
         # ── Create Instance Card ─────────────────────────────────────
         create_card = EndPanel(raised=True)
@@ -1496,7 +1572,7 @@ class MinecraftLauncherApp(QMainWindow):
             f"""
             QFrame {{
                 background-color: {END_PANEL_RAISED};
-                border-radius: 20px;
+                border-radius: 8px;
                 border: 1px solid {END_BORDER};
             }}
             """
@@ -1515,7 +1591,7 @@ class MinecraftLauncherApp(QMainWindow):
         cf_icon.setFixedSize(48, 48)
         cf_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cf_icon.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL}; border-radius: 12px; border: none; }}"
+            f"QLabel {{ background-color: {END_PANEL}; border-radius: 8px; border: none; }}"
         )
         cf_h_layout.addWidget(cf_icon)
 
@@ -1546,7 +1622,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.profile_name_input.setFixedHeight(52)
         self.profile_name_input.setStyleSheet(
             f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; "
-            f"border-radius: 12px; padding: 12px 20px; color: {END_TEXT}; font-size: 15px; }}"
+            f"border-radius: 8px; padding: 12px 20px; color: {END_TEXT}; font-size: 15px; }}"
         )
         cf_layout.addWidget(self.profile_name_input)
         cf_layout.addSpacing(16)
@@ -1571,8 +1647,9 @@ class MinecraftLauncherApp(QMainWindow):
         self.remote_version_menu = EndButton("Loading versions…", variant="secondary")
         self.remote_version_menu.setFixedHeight(48)
         self.remote_version_menu.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL}; border-radius: 12px; "
+            f"QPushButton {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; border-radius: 8px; "
             f"text-align: left; padding-left: 18px; font-size: 14px; font-weight: bold; }}"
+            f"QPushButton:hover {{ border-color: {END_PORTAL}; background-color: {END_PANEL_RAISED}; }}"
         )
         self.remote_version_menu.clicked.connect(self._open_version_menu)
         v_lay.addWidget(self.remote_version_menu)
@@ -1592,8 +1669,9 @@ class MinecraftLauncherApp(QMainWindow):
         self.version_type_menu = EndButton("Release", variant="primary")
         self.version_type_menu.setFixedSize(160, 52)
         self.version_type_menu.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PORTAL}; border-radius: 12px; "
+            f"QPushButton {{ background-color: {END_PORTAL}; border: 1px solid {END_PORTAL_GLOW}; border-radius: 8px; "
             f"color: {END_TEXT}; text-align: center; font-size: 15px; font-weight: bold; }}"
+            f"QPushButton:hover {{ background-color: {END_PORTAL_GLOW}; }}"
         )
         self.version_type_menu.clicked.connect(self._open_version_type_menu)
         t_lay.addWidget(self.version_type_menu)
@@ -1613,8 +1691,9 @@ class MinecraftLauncherApp(QMainWindow):
         self.loader_menu = EndButton(self.config_data["loader"], variant="secondary")
         self.loader_menu.setFixedHeight(48)
         self.loader_menu.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL}; border-radius: 12px; "
+            f"QPushButton {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; border-radius: 8px; "
             f"text-align: left; padding-left: 18px; font-size: 14px; font-weight: bold; }}"
+            f"QPushButton:hover {{ border-color: {END_PORTAL}; background-color: {END_PANEL_RAISED}; }}"
         )
         self.loader_menu.clicked.connect(self._open_loader_menu)
         l_lay.addWidget(self.loader_menu)
@@ -1641,7 +1720,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.install_progress.setTextVisible(False)
         self.install_progress.setStyleSheet(
             f"QProgressBar {{ background-color: {END_PANEL}; border-radius: 4px; height: 8px; }} "
-            f"QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {END_PORTAL}, stop:1 {END_CHORUS}); border-radius: 4px; }}"
+            f"QProgressBar::chunk {{ background: {END_PORTAL}; border-radius: 4px; }}"
         )
         self.install_progress.setValue(0)
         cf_layout.addWidget(self.install_progress)
@@ -1657,6 +1736,9 @@ class MinecraftLauncherApp(QMainWindow):
 
         layout.addWidget(create_card)
         layout.addSpacing(28)
+
+
+
 
         # ── Installed Instances (Grid Cards - Modrinth Style) ────────
         self._add_section(layout, "Your Instances", "Isolated game profiles with their own mods and worlds.")
@@ -1713,7 +1795,61 @@ class MinecraftLauncherApp(QMainWindow):
         pl_layout.addWidget(self.profiles_grid)
         self._profiles_grid_parent_layout = pl_layout
 
+        # ── Quick Stats ─────────────────────────────────────────────
+        stats_row = QFrame()
+        stats_row.setStyleSheet("background: transparent;")
+        stats_layout = QHBoxLayout(stats_row)
+        stats_layout.setContentsMargins(0, 0, 0, 0)
+        stats_layout.setSpacing(16)
+
+        total_profiles = len(self.profiles)
+        active_profiles = sum(1 for p in self.profiles if p.get("id") == self.selected_profile_id)
+        total_mods = sum(p.get("mods_count", 0) for p in self.profiles)
+
+        self._stat_card(stats_layout, str(total_profiles), "Instances", "Isolated game profiles")
+        self._stat_card(stats_layout, str(active_profiles), "Active", "Currently selected instance")
+        self._stat_card(stats_layout, str(total_mods), "Mods", "Across all instances")
+        self._stat_card(stats_layout, f"{self.config_data.get('ram_gb', 4)} GB", "RAM", "Allocated for JVM")
+
+        layout.addWidget(stats_row)
+        layout.addSpacing(24)
+
+        # ── Quick actions (website-style shortcuts) ────────────────
+        self._add_section(layout, "Quick Actions", "Jump to any section in one click.")
+        quick_row = QFrame()
+        quick_row.setStyleSheet("background: transparent;")
+        q_layout = QHBoxLayout(quick_row)
+        q_layout.setContentsMargins(0, 0, 0, 0)
+        q_layout.setSpacing(14)
+
+        self._quick_action_card(q_layout, "Mods", "Search and install mods", "mods", "mods")
+        self._quick_action_card(q_layout, "Modpacks", "Ready-made .mrpack packs", "packs", "packs")
+        self._quick_action_card(q_layout, "Java", "Runtime download", "java", "java")
+        self._quick_action_card(q_layout, "Achievements", "Your progress and rewards", "Book", "achievements")
+        layout.addWidget(quick_row)
+        layout.addSpacing(24)
+
         layout.addWidget(self.profile_list)
+        layout.addStretch(1)
+
+    def _build_skin(self, layout) -> None:
+        self._add_section(layout, "Skin", "Choose and apply a player skin with 3D preview.")
+        self._build_skin_panel(layout)
+
+        # ── 3D skin preview ─────────────────────────────────────────
+        self._add_section(layout, "3D Preview", "Isometric preview of the selected skin.")
+        preview_panel = EndPanel(raised=True)
+        pp = QVBoxLayout(preview_panel)
+        pp.setContentsMargins(24, 20, 24, 20)
+        pp.setSpacing(12)
+        self.skin_3d_label = SkinImageLabel("No skin")
+        self.skin_3d_label.setFixedSize(256, 256)
+        self.skin_3d_label.setStyleSheet("background: transparent; border: none;")
+        pp.addWidget(self.skin_3d_label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.skin_3d_caption = EndLabel("Select a skin to see the 3D preview.", kind="muted")
+        self.skin_3d_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pp.addWidget(self.skin_3d_caption)
+        layout.addWidget(preview_panel)
         layout.addStretch(1)
 
     def _build_skin_panel(self, layout) -> None:
@@ -1722,7 +1858,7 @@ class MinecraftLauncherApp(QMainWindow):
         p_layout.setContentsMargins(24, 20, 24, 20)
         p_layout.setSpacing(14)
 
-        title = EndLabel("Account & Skin", kind="text")
+        title = EndLabel("Player Skin", kind="text")
         title.setStyleSheet("font-size: 18px; font-weight: 800; background: transparent;")
         p_layout.addWidget(title)
 
@@ -1735,16 +1871,12 @@ class MinecraftLauncherApp(QMainWindow):
 
         self.skin_head_label = SkinImageLabel("N")
         self.skin_head_label.setFixedSize(72, 72)
-        self.skin_head_label.setStyleSheet(
-            f"background-color: {END_PANEL}; border-radius: 12px; border: 1px solid {END_BORDER};"
-        )
+        self.skin_head_label.setStyleSheet("background: transparent; border: none;")
         sr_layout.addWidget(self.skin_head_label)
 
         self.skin_texture_label = SkinImageLabel("PNG\n64 × 64")
         self.skin_texture_label.setFixedSize(116, 116)
-        self.skin_texture_label.setStyleSheet(
-            f"background-color: {END_PANEL}; border-radius: 12px; border: 1px solid {END_BORDER};"
-        )
+        self.skin_texture_label.setStyleSheet("background: transparent; border: none;")
         sr_layout.addWidget(self.skin_texture_label)
 
         info_col = QFrame()
@@ -1792,126 +1924,19 @@ class MinecraftLauncherApp(QMainWindow):
         sr_layout.addWidget(info_col, stretch=1)
         p_layout.addWidget(skin_row)
 
-        # ── Username / account row ──────────────────────────────────
-        acc_row = QFrame()
-        acc_row.setStyleSheet("background: transparent;")
-        ar_layout = QHBoxLayout(acc_row)
-        ar_layout.setContentsMargins(0, 0, 0, 0)
-        ar_layout.setSpacing(10)
-        ar_lbl = EndLabel("Username", kind="muted")
-        ar_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
-        ar_layout.addWidget(ar_lbl)
-        self.username_input = QLineEdit(str(self.config_data.get("username", "Player")))
-        self.username_input.setFixedHeight(40)
-        self.username_input.setStyleSheet(
-            f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; "
-            f"border-radius: 10px; padding: 8px 14px; color: {END_TEXT}; font-size: 14px; }}"
-        )
-        ar_layout.addWidget(self.username_input, stretch=1)
-        save_acc_btn = EndButton("Save", variant="secondary")
-        save_acc_btn.setFixedSize(110, 40)
-        save_acc_btn.clicked.connect(self._save_username)
-        ar_layout.addWidget(save_acc_btn)
-        p_layout.addWidget(acc_row)
-
-        # ── Storage row ─────────────────────────────────────────────
-        self.storage_info = EndLabel("", kind="muted")
-        self.storage_info.setStyleSheet("font-size: 11px; background: transparent;")
-        self.storage_info.setWordWrap(True)
-        p_layout.addWidget(self.storage_info)
-
-        storage_btns = QFrame()
-        storage_btns.setStyleSheet("background: transparent;")
-        stb_layout = QHBoxLayout(storage_btns)
-        stb_layout.setContentsMargins(0, 0, 0, 0)
-        stb_layout.setSpacing(8)
-        clean_cache_btn = EndButton("Clean Junk", variant="ghost")
-        clean_cache_btn.setFixedHeight(30)
-        clean_cache_btn.clicked.connect(self._open_cleanup_dialog)
-        stb_layout.addWidget(clean_cache_btn)
-        stb_layout.addStretch(1)
-        p_layout.addWidget(storage_btns)
-
-        # ── RAM slider (per active profile) ────────────────────────
-        ram_row = QFrame()
-        ram_row.setStyleSheet("background: transparent;")
-        rr = QHBoxLayout(ram_row)
-        rr.setContentsMargins(0, 0, 0, 0)
-        rr.setSpacing(12)
-        ram_lbl = EndLabel("RAM", kind="muted")
-        ram_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
-        rr.addWidget(ram_lbl)
-        self.ram_slider = QSlider(Qt.Orientation.Horizontal)
-        self.ram_slider.setRange(2, 16)
-        self.ram_slider.setSingleStep(1)
-        self.ram_slider.setFixedHeight(18)
-        self.ram_slider.setStyleSheet(
-            f"QSlider::groove:horizontal {{ background: {END_PANEL}; height: 6px; border-radius: 3px; }}"
-            f"QSlider::handle:horizontal {{ background: {END_PORTAL}; width: 16px; margin: -6px 0;"
-            f" border-radius: 8px; }}"
-            f"QSlider::sub-page:horizontal {{ background: {END_CHORUS}; border-radius: 3px; }}"
-        )
-        self.ram_slider.valueChanged.connect(self._on_ram_slider)
-        rr.addWidget(self.ram_slider, stretch=1)
-        self.ram_value = EndLabel("4 GB", kind="text")
-        self.ram_value.setStyleSheet("font-size: 12px; font-weight: bold; background: transparent;")
-        rr.addWidget(self.ram_value)
-        p_layout.addWidget(ram_row)
-
-        # ── Launch settings: resolution + JVM preset ───────────────
-        launch_row = QFrame()
-        launch_row.setStyleSheet("background: transparent;")
-        lr = QHBoxLayout(launch_row)
-        lr.setContentsMargins(0, 0, 0, 0)
-        lr.setSpacing(10)
-        res_lbl = EndLabel("Window", kind="muted")
-        res_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
-        lr.addWidget(res_lbl)
-        self.width_input = QLineEdit(str(self.config_data.get("window_width", 1280)))
-        self.width_input.setFixedSize(70, 34)
-        self.height_input = QLineEdit(str(self.config_data.get("window_height", 720)))
-        self.height_input.setFixedSize(70, 34)
-        for field in (self.width_input, self.height_input):
-            field.setStyleSheet(
-                f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
-                f" border-radius: 8px; padding: 4px 8px; color: {END_TEXT}; font-size: 12px; }}"
-            )
-            lr.addWidget(field)
-        lr.addSpacing(8)
-        jvm_lbl = EndLabel("JVM", kind="muted")
-        jvm_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
-        lr.addWidget(jvm_lbl)
-        self.jvm_preset_menu = EndButton(str(self.config_data.get("jvm_preset", "Default")), variant="secondary")
-        self.jvm_preset_menu.setFixedSize(150, 34)
-        self.jvm_preset_menu.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL}; border-radius: 8px; text-align: left;"
-            f" padding-left: 12px; font-size: 12px; }}"
-        )
-        self.jvm_preset_menu.clicked.connect(self._open_jvm_preset_menu)
-        lr.addWidget(self.jvm_preset_menu)
-        lr.addStretch(1)
-        save_launch_btn = EndButton("Save", variant="secondary")
-        save_launch_btn.setFixedSize(80, 34)
-        save_launch_btn.clicked.connect(self._save_launch_settings)
-        lr.addWidget(save_launch_btn)
-        p_layout.addWidget(launch_row)
-
-        # ── Backup / import mods ───────────────────────────────────
-        backup_row = QFrame()
-        backup_row.setStyleSheet("background: transparent;")
-        br = QHBoxLayout(backup_row)
-        br.setContentsMargins(0, 0, 0, 0)
-        br.setSpacing(8)
-        export_btn = EndButton("Export Mods", variant="ghost")
-        export_btn.setFixedHeight(30)
-        export_btn.clicked.connect(self._export_mods)
-        br.addWidget(export_btn)
-        import_mods_btn = EndButton("Import Mods", variant="ghost")
-        import_mods_btn.setFixedHeight(30)
-        import_mods_btn.clicked.connect(self._import_mods)
-        br.addWidget(import_mods_btn)
-        br.addStretch(1)
-        p_layout.addWidget(backup_row)
+        status_row = QFrame()
+        status_row.setStyleSheet("background: transparent;")
+        st_layout = QHBoxLayout(status_row)
+        st_layout.setContentsMargins(0, 0, 0, 0)
+        st_layout.setSpacing(10)
+        self.skin_account_hint = EndLabel("", kind="muted")
+        self.skin_account_hint.setStyleSheet("font-size: 12px; background: transparent;")
+        st_layout.addWidget(self.skin_account_hint, stretch=1)
+        open_settings_btn = EndButton("Open Settings", variant="ghost")
+        open_settings_btn.setFixedHeight(30)
+        open_settings_btn.clicked.connect(lambda: self._show_page("settings"))
+        st_layout.addWidget(open_settings_btn)
+        p_layout.addWidget(status_row)
 
         layout.addWidget(panel)
 
@@ -1932,17 +1957,12 @@ class MinecraftLauncherApp(QMainWindow):
         profile = self._active_profile()
         if not profile:
             return
-        root = self._game_dir()
-        records = instance_manager._read_registry(root)
-        found = False
-        for record in records:
-            if record.get("id") == profile["id"]:
-                record["ram_gb"] = int(value)
-                found = True
-        if not found:
-            records.append({"id": profile["id"], "name": profile["name"], "ram_gb": int(value)})
-        instance_manager._write_registry(root, records)
+        self._persist_profile_field(profile["id"], ram_gb=int(value))
         profile["ram_gb"] = int(value)
+        if hasattr(self, "skin_account_hint"):
+            self.skin_account_hint.setText(
+                f"Player: {self.config_data.get('username', 'Player')} · RAM: {int(value)} GB — username, RAM, window and JVM are edited in Settings."
+            )
 
     def _jvm_preset_args(self) -> str:
         return JVM_PRESETS.get(str(self.config_data.get("jvm_preset", "Default")), "")
@@ -1952,7 +1972,7 @@ class MinecraftLauncherApp(QMainWindow):
             width = min(7680, max(640, int(self.width_input.text().strip())))
             height = min(4320, max(480, int(self.height_input.text().strip())))
         except (TypeError, ValueError):
-            QMessageBox.critical(self, "Window", "Розміри вікна мають бути цілими числами.")
+            QMessageBox.critical(self, "Window", "Window dimensions must be integers.")
             return
         self.config_data["window_width"] = width
         self.config_data["window_height"] = height
@@ -1998,7 +2018,7 @@ class MinecraftLauncherApp(QMainWindow):
     def _export_mods(self) -> None:
         profile = self._active_profile()
         if not profile:
-            QMessageBox.critical(self, "Export Mods", "Створіть або виберіть інстанс.")
+            QMessageBox.critical(self, "Export Mods", "Create or select an instance.")
             return
         default_name = f"{profile['name']}-mods.zip"
         path, _ = QFileDialog.getSaveFileName(self, "Export Mods", default_name, "Zip archive (*.zip)")
@@ -2015,7 +2035,7 @@ class MinecraftLauncherApp(QMainWindow):
     def _import_mods(self) -> None:
         profile = self._active_profile()
         if not profile:
-            QMessageBox.critical(self, "Import Mods", "Створіть або виберіть інстанс.")
+            QMessageBox.critical(self, "Import Mods", "Create or select an instance.")
             return
         path, _ = QFileDialog.getOpenFileName(self, "Import Mods", "", "Zip archive (*.zip)")
         if not path:
@@ -2065,12 +2085,21 @@ class MinecraftLauncherApp(QMainWindow):
         self._start_task("Renaming instance", operation)
 
     def _refresh_skin_panel(self) -> None:
+        if hasattr(self, "profile_username_input"):
+            self.profile_username_input.setText(str(self.config_data.get("username", "Player")))
+        if hasattr(self, "profile_skin_model_btn"):
+            self.profile_skin_model_btn.setText(str(self.config_data.get("skin_model", "Classic")))
         if hasattr(self, "username_input"):
             self.username_input.setText(str(self.config_data.get("username", "Player")))
         if hasattr(self, "skin_model_btn"):
             self.skin_model_btn.setText(str(self.config_data.get("skin_model", "Classic")))
         if hasattr(self, "sidebar_user"):
             self.sidebar_user.setText(str(self.config_data.get("username", "Player")))
+        if hasattr(self, "skin_account_hint"):
+            hint_ram = self._profile_ram(self._active_profile())
+            self.skin_account_hint.setText(
+                f"Player: {self.config_data.get('username', 'Player')} · RAM: {hint_ram} GB — username, RAM, window and JVM are edited in Settings."
+            )
         if hasattr(self, "ram_slider"):
             ram = self._profile_ram(self._active_profile())
             self.ram_slider.setValue(ram)
@@ -2094,6 +2123,29 @@ class MinecraftLauncherApp(QMainWindow):
         self._update_home_profile()
         self._refresh_skin_panel()
         self._log(f"Username saved: {username}")
+
+    def _save_profile_username(self) -> None:
+        if not hasattr(self, "profile_username_input"):
+            return
+        username = self.profile_username_input.text().strip()
+        if not USERNAME_PATTERN.fullmatch(username):
+            QMessageBox.critical(self, "Username", "Username must be 3–16 characters: A–Z, digits or _.")
+            return
+        self.config_data["username"] = username
+        account_id = str(self.config_data.get("selected_account_id", ""))
+        accounts = self.config_data.get("accounts", [])
+        if isinstance(accounts, list):
+            for account in accounts:
+                if isinstance(account, dict) and account.get("id") == account_id:
+                    account["username"] = username
+                    break
+        self._save_config()
+        if hasattr(self, "sidebar_user"):
+            self.sidebar_user.setText(username)
+        if hasattr(self, "cfg_username"):
+            self.cfg_username.setText(username)
+        self._update_home_profile()
+        self._log(f"Character name saved: {username}")
 
     def _duplicate_profile(self, profile: dict) -> None:
         new_name, ok = QInputDialog.getText(
@@ -2252,12 +2304,12 @@ class MinecraftLauncherApp(QMainWindow):
             f"""
             QFrame {{
                 background-color: {END_PANEL_RAISED};
-                border-radius: 20px;
+                border-radius: 8px;
                 border: 1px solid {END_BORDER};
             }}
             QFrame:hover {{
                 border: 1px solid {END_PORTAL};
-                background-color: rgba(122, 14, 199, 0.10);
+                background-color: {END_PANEL_RAISED};
             }}
             """
         )
@@ -2319,7 +2371,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         c_layout.addStretch(1)
 
-        # Footer: Select + Play buttons
+        # Footer: primary launch action + grouped profile maintenance menu
         footer = QFrame()
         footer.setStyleSheet("background: transparent;")
         f_layout = QHBoxLayout(footer)
@@ -2331,39 +2383,33 @@ class MinecraftLauncherApp(QMainWindow):
         select_btn = EndButton("Active" if is_active else "Select", variant="ghost" if is_active else "secondary")
         select_btn.setFixedHeight(40)
         select_btn.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL if is_active else END_PANEL}; border-radius: 10px; "
+            f"QPushButton {{ background-color: {END_PANEL if is_active else END_PANEL}; border-radius: 8px; "
             f"font-size: 12px; font-weight: bold; color: {END_TEXT if is_active else END_MUTED}; }}"
         )
         select_btn.setEnabled(not is_active)
         select_btn.clicked.connect(lambda checked, pid=profile["id"]: self._select_profile(pid))
         f_layout.addWidget(select_btn)
 
-        rename_btn = EndButton("Rename", variant="ghost")
-        rename_btn.setFixedHeight(40)
-        rename_btn.setStyleSheet(
-            f"QPushButton {{ background-color: transparent; border: 1px solid {END_BORDER}; "
-            f"border-radius: 10px; font-size: 12px; font-weight: bold; color: {END_MUTED}; }}"
+        manage_btn = EndButton("Manage", variant="ghost")
+        manage_btn.setFixedHeight(40)
+        menu = QMenu(manage_btn)
+        menu.setStyleSheet(
+            f"QMenu {{ background-color: {END_PANEL_RAISED}; color: {END_TEXT}; "
+            f"border: 1px solid {END_BORDER}; padding: 6px; }}"
+            f"QMenu::item {{ padding: 8px 18px; border-radius: 4px; }}"
+            f"QMenu::item:selected {{ background-color: {END_PORTAL}; color: {END_BG}; }}"
         )
-        rename_btn.clicked.connect(lambda checked, pid=profile["id"]: self._rename_profile(pid))
-        f_layout.addWidget(rename_btn)
-
-        reinstall_btn = EndButton("Reinstall", variant="ghost")
-        reinstall_btn.setFixedHeight(40)
-        reinstall_btn.setStyleSheet(
-            f"QPushButton {{ background-color: transparent; border: 1px solid {END_BORDER}; "
-            f"border-radius: 10px; font-size: 12px; font-weight: bold; color: {END_MUTED}; }}"
+        menu.addAction("Rename").triggered.connect(lambda: self._rename_profile(profile["id"]))
+        menu.addAction("Manage mods").triggered.connect(lambda: self._manage_mods_for_profile(profile))
+        menu.addAction("Duplicate").triggered.connect(lambda: self._duplicate_profile(profile))
+        menu.addAction("Reinstall").triggered.connect(lambda: self._clean_install_profile(profile))
+        menu.addAction("Clean instance data").triggered.connect(lambda: self._clean_profile(profile))
+        menu.addSeparator()
+        menu.addAction("Delete").triggered.connect(lambda: self._remove_profile(profile))
+        manage_btn.clicked.connect(
+            lambda: menu.exec(manage_btn.mapToGlobal(manage_btn.rect().bottomLeft()))
         )
-        reinstall_btn.clicked.connect(lambda checked, p=profile: self._clean_install_profile(p))
-        f_layout.addWidget(reinstall_btn)
-
-        dup_btn = EndButton("Duplicate", variant="ghost")
-        dup_btn.setFixedHeight(40)
-        dup_btn.setStyleSheet(
-            f"QPushButton {{ background-color: transparent; border: 1px solid {END_BORDER}; "
-            f"border-radius: 10px; font-size: 12px; font-weight: bold; color: {END_MUTED}; }}"
-        )
-        dup_btn.clicked.connect(lambda checked, p=profile: self._duplicate_profile(p))
-        f_layout.addWidget(dup_btn)
+        f_layout.addWidget(manage_btn)
 
         play_btn = EndButton("Play", variant="primary")
         play_btn.setFixedHeight(40)
@@ -2419,8 +2465,9 @@ class MinecraftLauncherApp(QMainWindow):
         self.mod_loader_menu = EndButton("Fabric", variant="secondary")
         self.mod_loader_menu.setFixedSize(100, 42)
         self.mod_loader_menu.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; "
-            f"text-align: left; padding-left: 14px; }}"
+            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border: 1px solid {END_BORDER}; border-radius: 8px; "
+            f"text-align: left; padding-left: 14px; font-size: 13px; font-weight: bold; }}"
+            f"QPushButton:hover {{ border-color: {END_PORTAL}; background-color: {END_PANEL}; }}"
         )
         self.mod_loader_menu.clicked.connect(self._open_mod_loader_menu)
         c_layout.addWidget(self.mod_loader_menu)
@@ -2516,12 +2563,36 @@ class MinecraftLauncherApp(QMainWindow):
         self.installed_mods_layout.setContentsMargins(0, 0, 0, 0)
         self.installed_mods_layout.setSpacing(8)
         layout.addWidget(self.installed_mods)
+        layout.addSpacing(16)
+
+        # ── Mod config editor ─────────────────────────────────────
+        self._add_section(layout, "Mod Config Editor", "Edit mod configuration files for the selected instance.")
+        editor_row = QFrame()
+        editor_row.setStyleSheet("background: transparent;")
+        er = QHBoxLayout(editor_row)
+        er.setContentsMargins(0, 0, 0, 0)
+        er.setSpacing(12)
+        edit_btn = EndButton("Open Config Editor", variant="secondary")
+        edit_btn.setFixedHeight(40)
+        edit_btn.clicked.connect(self._open_mod_editor)
+        er.addWidget(edit_btn)
+        er.addStretch(1)
+        layout.addWidget(editor_row)
         layout.addStretch(1)
 
         # ── Infinite scroll: auto-load more mods at scroll bottom ─────
         scroll = self._mods_scroll
         bar = scroll.verticalScrollBar()
         bar.valueChanged.connect(self._on_mod_scroll)
+        self._mod_scroll_timer = QTimer(self)
+        self._mod_scroll_timer.setSingleShot(True)
+        self._mod_scroll_timer.setInterval(250)
+        self._mod_scroll_timer.timeout.connect(self._load_more_mods)
+        self._mod_search_timer = QTimer(self)
+        self._mod_search_timer.setSingleShot(True)
+        self._mod_search_timer.setInterval(600)
+        self._mod_search_timer.timeout.connect(self._search_mods)
+        self.mod_query.textChanged.connect(lambda _text: self._mod_search_timer.start())
 
     def _build_packs(self, layout) -> None:
         self._add_section(layout, "Modpacks", "Install ready-made .mrpack instances with mods and settings.")
@@ -2611,6 +2682,300 @@ class MinecraftLauncherApp(QMainWindow):
         # Infinite scroll for modpacks
         bar = self._packs_scroll.verticalScrollBar()
         bar.valueChanged.connect(self._on_pack_scroll)
+        self._pack_scroll_timer = QTimer(self)
+        self._pack_scroll_timer.setSingleShot(True)
+        self._pack_scroll_timer.setInterval(250)
+        self._pack_scroll_timer.timeout.connect(self._load_more_packs)
+        self._pack_search_timer = QTimer(self)
+        self._pack_search_timer.setSingleShot(True)
+        self._pack_search_timer.setInterval(600)
+        self._pack_search_timer.timeout.connect(self._search_packs)
+        self.pack_query.textChanged.connect(lambda _text: self._pack_search_timer.start())
+
+    def _build_settings(self, layout) -> None:
+        self._add_section(layout, "Settings", "Edit launcher configuration, clean your PC and manage installation.")
+
+        general = EndPanel(raised=True)
+        g_layout = QVBoxLayout(general)
+        g_layout.setContentsMargins(24, 18, 24, 18)
+        g_layout.setSpacing(10)
+
+        g_title = EndLabel("General", kind="text")
+        g_title.setStyleSheet("font-size: 16px; font-weight: 800; background: transparent;")
+        g_layout.addWidget(g_title)
+
+        self.cfg_username = QLineEdit(str(self.config_data.get("username", "Player")))
+        self.cfg_gamedir = QLineEdit(str(self.config_data.get("game_dir", "")))
+        self.cfg_ram = QLineEdit(str(self.config_data.get("ram_gb", 4)))
+        self.cfg_java = QLineEdit(str(self.config_data.get("java_path", "")))
+        self.cfg_cf_key = QLineEdit(str(self.config_data.get("curseforge_api_key", "")))
+        self.cfg_cf_key.setEchoMode(QLineEdit.EchoMode.Password)
+        for field in (self.cfg_username, self.cfg_gamedir, self.cfg_ram, self.cfg_java, self.cfg_cf_key):
+            field.setFixedHeight(38)
+            field.setStyleSheet(
+                f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
+                f" border-radius: 8px; padding: 6px 12px; color: {END_TEXT}; font-size: 13px; }}"
+            )
+        for label, field in (
+            ("Username", self.cfg_username),
+            ("Game directory", self.cfg_gamedir),
+            ("RAM (GB)", self.cfg_ram),
+            ("Java path", self.cfg_java),
+            ("CurseForge API key", self.cfg_cf_key),
+        ):
+            row = QFrame()
+            row.setStyleSheet("background: transparent;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(10)
+            lbl = EndLabel(label, kind="muted")
+            lbl.setFixedWidth(150)
+            lbl.setStyleSheet("font-size: 12px; font-weight: 700; background: transparent;")
+            rl.addWidget(lbl)
+            rl.addWidget(field, stretch=1)
+            g_layout.addWidget(row)
+
+        self.username_input = self.cfg_username
+        self.cfg_music = QCheckBox("Background music")
+        self.cfg_music.setChecked(bool(self.config_data.get("background_music", True)))
+        self.cfg_sfx = QCheckBox("Easter egg sound (teleport)")
+        self.cfg_sfx.setChecked(bool(self.config_data.get("easter_egg_sound", True)))
+        self.cfg_autobackup = QCheckBox("Auto-backup saves before launch")
+        self.cfg_autobackup.setChecked(bool(self.config_data.get("auto_backup_saves", True)))
+        for box in (self.cfg_music, self.cfg_sfx, self.cfg_autobackup):
+            box.setStyleSheet(f"QCheckBox {{ color: {END_TEXT}; font-size: 13px; background: transparent; }}")
+            g_layout.addWidget(box)
+
+        save_btn = EndButton("Save Settings", variant="primary")
+        save_btn.setFixedHeight(40)
+        save_btn.clicked.connect(self._save_settings)
+        g_layout.addWidget(save_btn)
+        layout.addWidget(general)
+        layout.addSpacing(18)
+        launch = EndPanel(raised=True)
+        l_layout = QVBoxLayout(launch)
+        l_layout.setContentsMargins(24, 18, 24, 18)
+        l_layout.setSpacing(12)
+
+        l_title = EndLabel("Launch & Storage", kind="text")
+        l_title.setStyleSheet("font-size: 16px; font-weight: 800; background: transparent;")
+        l_layout.addWidget(l_title)
+
+        ram_row = QFrame()
+        ram_row.setStyleSheet("background: transparent;")
+        rr = QHBoxLayout(ram_row)
+        rr.setContentsMargins(0, 0, 0, 0)
+        rr.setSpacing(12)
+        ram_lbl = EndLabel("RAM (per instance)", kind="muted")
+        ram_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        rr.addWidget(ram_lbl)
+        self.ram_slider = QSlider(Qt.Orientation.Horizontal)
+        self.ram_slider.setRange(2, 16)
+        self.ram_slider.setSingleStep(1)
+        self.ram_slider.setFixedHeight(18)
+        self.ram_slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ background: {END_PANEL}; height: 6px; border-radius: 3px; }}"
+            f"QSlider::handle:horizontal {{ background: {END_PORTAL}; width: 16px; margin: -6px 0;"
+            f" border-radius: 8px; }}"
+            f"QSlider::sub-page:horizontal {{ background: {END_CHORUS}; border-radius: 3px; }}"
+        )
+        self.ram_slider.valueChanged.connect(self._on_ram_slider)
+        rr.addWidget(self.ram_slider, stretch=1)
+        self.ram_value = EndLabel("4 GB", kind="text")
+        self.ram_value.setStyleSheet("font-size: 12px; font-weight: bold; background: transparent;")
+        rr.addWidget(self.ram_value)
+        l_layout.addWidget(ram_row)
+
+        launch_row = QFrame()
+        launch_row.setStyleSheet("background: transparent;")
+        lr = QHBoxLayout(launch_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(10)
+        res_lbl = EndLabel("Window", kind="muted")
+        res_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        lr.addWidget(res_lbl)
+        self.width_input = QLineEdit(str(self.config_data.get("window_width", 1280)))
+        self.width_input.setFixedSize(70, 34)
+        self.height_input = QLineEdit(str(self.config_data.get("window_height", 720)))
+        self.height_input.setFixedSize(70, 34)
+        for field in (self.width_input, self.height_input):
+            field.setStyleSheet(
+                f"QLineEdit {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
+                f" border-radius: 8px; padding: 4px 8px; color: {END_TEXT}; font-size: 12px; }}"
+            )
+            lr.addWidget(field)
+        lr.addSpacing(8)
+        jvm_lbl = EndLabel("JVM", kind="muted")
+        jvm_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
+        lr.addWidget(jvm_lbl)
+        self.jvm_preset_menu = EndButton(str(self.config_data.get("jvm_preset", "Default")), variant="secondary")
+        self.jvm_preset_menu.setFixedSize(150, 34)
+        self.jvm_preset_menu.setStyleSheet(
+            f"QPushButton {{ background-color: {END_PANEL}; border-radius: 8px; text-align: left;"
+            f" padding-left: 12px; font-size: 12px; }}"
+        )
+        self.jvm_preset_menu.clicked.connect(self._open_jvm_preset_menu)
+        lr.addWidget(self.jvm_preset_menu)
+        lr.addStretch(1)
+        save_launch_btn = EndButton("Save", variant="secondary")
+        save_launch_btn.setFixedSize(80, 34)
+        save_launch_btn.clicked.connect(self._save_launch_settings)
+        lr.addWidget(save_launch_btn)
+        l_layout.addWidget(launch_row)
+
+        self.storage_info = EndLabel("", kind="muted")
+        self.storage_info.setStyleSheet("font-size: 11px; background: transparent;")
+        self.storage_info.setWordWrap(True)
+        l_layout.addWidget(self.storage_info)
+
+        storage_btns = QFrame()
+        storage_btns.setStyleSheet("background: transparent;")
+        stb_layout = QHBoxLayout(storage_btns)
+        stb_layout.setContentsMargins(0, 0, 0, 0)
+        stb_layout.setSpacing(8)
+        clean_cache_btn = EndButton("Clean Junk", variant="ghost")
+        clean_cache_btn.setFixedHeight(30)
+        clean_cache_btn.clicked.connect(self._open_cleanup_dialog)
+        stb_layout.addWidget(clean_cache_btn)
+        stb_layout.addStretch(1)
+        l_layout.addWidget(storage_btns)
+
+        backup_row = QFrame()
+        backup_row.setStyleSheet("background: transparent;")
+        br = QHBoxLayout(backup_row)
+        br.setContentsMargins(0, 0, 0, 0)
+        br.setSpacing(8)
+        export_btn = EndButton("Export Mods", variant="ghost")
+        export_btn.setFixedHeight(30)
+        export_btn.clicked.connect(self._export_mods)
+        br.addWidget(export_btn)
+        import_mods_btn = EndButton("Import Mods", variant="ghost")
+        import_mods_btn.setFixedHeight(30)
+        import_mods_btn.clicked.connect(self._import_mods)
+        br.addWidget(import_mods_btn)
+        br.addStretch(1)
+        l_layout.addWidget(backup_row)
+        layout.addWidget(launch)
+        layout.addSpacing(18)
+
+
+        # ── Maintenance ────────────────────────────────────────────
+        maint = EndPanel(raised=True)
+        m_layout = QVBoxLayout(maint)
+        m_layout.setContentsMargins(24, 18, 24, 18)
+        m_layout.setSpacing(10)
+
+        m_title = EndLabel("Maintenance", kind="text")
+        m_title.setStyleSheet("font-size: 16px; font-weight: 800; background: transparent;")
+        m_layout.addWidget(m_title)
+
+        m_sub = EndLabel("Quick junk cleanup and full launcher uninstall.", kind="muted")
+        m_sub.setStyleSheet("font-size: 12px; background: transparent;")
+        m_layout.addWidget(m_sub)
+        m_layout.addSpacing(6)
+
+        m_row = QFrame()
+        m_row.setStyleSheet("background: transparent;")
+        mr = QHBoxLayout(m_row)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.setSpacing(10)
+
+        clean_btn = EndButton("Clean Junk Now", variant="secondary")
+        clean_btn.setFixedHeight(40)
+        clean_btn.clicked.connect(self._quick_clean_junk)
+        mr.addWidget(clean_btn)
+
+        uninstall_btn = EndButton("Uninstall NeoLauncher", variant="danger")
+        uninstall_btn.setFixedHeight(40)
+        uninstall_btn.clicked.connect(self._uninstall_launcher)
+        mr.addWidget(uninstall_btn)
+        mr.addStretch(1)
+        m_layout.addWidget(m_row)
+        layout.addWidget(maint)
+        layout.addStretch(1)
+
+    def _save_settings(self) -> None:
+        username = self.cfg_username.text().strip()
+        if not USERNAME_PATTERN.fullmatch(username):
+            QMessageBox.critical(self, "Username", "Username must be 3-16 characters: A-Z, digits or _.")
+            return
+        try:
+            ram = min(32, max(2, int(self.cfg_ram.text().strip())))
+        except (TypeError, ValueError):
+            QMessageBox.critical(self, "RAM", "RAM must be a number (2-32).")
+            return
+        self.config_data["username"] = username
+        self.config_data["game_dir"] = self.cfg_gamedir.text().strip() or self.config_data.get("game_dir", "")
+        self.config_data["ram_gb"] = ram
+        self.config_data["java_path"] = self.cfg_java.text().strip()
+        self.config_data["curseforge_api_key"] = self.cfg_cf_key.text().strip()
+        self.config_data["background_music"] = self.cfg_music.isChecked()
+        self.config_data["easter_egg_sound"] = self.cfg_sfx.isChecked()
+        self.config_data["auto_backup_saves"] = self.cfg_autobackup.isChecked()
+        self.audio.music_enabled = self.cfg_music.isChecked()
+        self.audio.sfx_enabled = self.cfg_sfx.isChecked()
+        if self.audio.music_enabled:
+            self.audio.resume_music()
+        else:
+            self.audio.pause_music()
+        self._save_config()
+        self._update_home_profile()
+        self._refresh_skin_panel()
+        self._log("Settings saved.")
+
+    def _quick_clean_junk(self) -> None:
+        root = self._game_dir()
+        info = instance_manager.junk_size(root)
+        mb = lambda b: f"{b / (1024 * 1024):.1f} MB"
+        if QMessageBox.question(
+            self, "Clean Junk",
+            f"Junk: {mb(info['total'])}\n"
+            f"• Logs/crashes/screenshots: {mb(info['logs'])}\n"
+            f"• Cache: {mb(info['cache'])}\n"
+            f"• Temp: {mb(info['temp'])}\n\n"
+            "Mods, worlds and saves will NOT be deleted.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def operation():
+            size = instance_manager.clean_all_instance_temp(root)
+            return {"kind": "temp_cleaned", "size": size}
+
+        self._start_task("Cleaning junk", operation)
+
+    def _uninstall_launcher(self) -> None:
+        if QMessageBox.question(
+            self, "Uninstall NeoLauncher",
+            "WARNING: ALL mods, instances, Minecraft and the launcher itself will be deleted.\n"
+            "Mods and game are cleaned first, then the launcher is removed. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        root = self._game_dir()
+
+        def operation():
+            removed = 0
+            try:
+                for profile in instance_manager.list_profiles(root):
+                    instance_manager.remove_profile(root, profile["id"])
+                    removed += 1
+            except OSError:
+                pass
+            try:
+                import shutil as _shutil
+                if root.is_dir():
+                    _shutil.rmtree(root, ignore_errors=True)
+            except OSError:
+                pass
+            for name in ("config.json", "neolauncher.log"):
+                try:
+                    (paths.writable_dir() / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {"kind": "uninstalling", "removed": removed}
+
+        self._start_task("Uninstalling", operation)
 
     def _build_java(self, layout) -> None:
         self._add_section(layout, "Java", "Manage the runtime — automatic download or your own path.")
@@ -2631,7 +2996,7 @@ class MinecraftLauncherApp(QMainWindow):
         j_icon.setFixedSize(52, 52)
         j_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         j_icon.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 12px; border: 1px solid {END_BORDER};"
+            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; border: 1px solid {END_BORDER};"
             f" font-size: 26px; }}"
         )
         hd.addWidget(j_icon)
@@ -2662,7 +3027,7 @@ class MinecraftLauncherApp(QMainWindow):
         for idx, (label, version, api_url) in enumerate(JAVA_VERSIONS):
             card = EndPanel(raised=False)
             card.setStyleSheet(
-                f"QFrame {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; border-radius: 12px; }}"
+                f"QFrame {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; border-radius: 8px; }}"
             )
             c_l = QVBoxLayout(card)
             c_l.setContentsMargins(16, 14, 16, 14)
@@ -2717,7 +3082,7 @@ class MinecraftLauncherApp(QMainWindow):
         u_icon.setFixedSize(52, 52)
         u_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         u_icon.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 12px; border: 1px solid {END_BORDER};"
+            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; border: 1px solid {END_BORDER};"
             f" font-size: 26px; }}"
         )
         hd.addWidget(u_icon)
@@ -2776,7 +3141,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.changelog_text = QLabel("Loading changelog…")
         self.changelog_text.setStyleSheet(
             f"color: {END_MUTED}; font-size: 12px; font-family: 'Consolas', monospace; "
-            f"background: #040407; border: 1px solid {END_BORDER}; border-radius: 10px; padding: 14px;"
+            f"background: #040407; border: 1px solid {END_BORDER}; border-radius: 8px; padding: 14px;"
         )
         self.changelog_text.setWordWrap(True)
         self.changelog_text.setMinimumHeight(220)
@@ -2862,7 +3227,7 @@ class MinecraftLauncherApp(QMainWindow):
             pix = self._load_progress_icon(ach["icon"], 56)
             ico.setPixmap(pix)
             ico.setStyleSheet(
-                f"QLabel {{ background-color: {END_PANEL}; border-radius: 10px; border: none; "
+                f"QLabel {{ background-color: {END_PANEL}; border-radius: 8px; border: none; "
                 f"{'opacity: 1;' if is_unlocked else 'opacity: 0.30;'} }}"
             )
             hd_layout.addWidget(ico)
@@ -2970,6 +3335,7 @@ class MinecraftLauncherApp(QMainWindow):
             "java": "Java",
             "updates": "Updates",
             "achievements": "Achievements",
+            "settings": "Settings",
         }
         if hasattr(self, "page_title"):
             self.page_title.setText(titles.get(page, page))
@@ -2994,6 +3360,8 @@ class MinecraftLauncherApp(QMainWindow):
                 self._render_achievements()
         elif page == "profiles":
             self._refresh_skin_panel()
+        elif page == "settings":
+            self._refresh_settings()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -3002,6 +3370,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.console_open = not self.console_open
         if self.console_open:
             self.log_box.show()
+            self.log_box.setText("\n".join(self._log_lines))
             self.console_frame.setFixedHeight(220)
             self.console_toggle.setText("Hide")
         else:
@@ -3010,32 +3379,24 @@ class MinecraftLauncherApp(QMainWindow):
             self.console_toggle.setText("Show")
 
     def _log(self, message: str) -> None:
-        current = self.log_box.text()
         ts = datetime.now().strftime("%H:%M:%S")
-        line = f"[{ts}] {message}"
-        new_text = (current + "\n" + line) if current else line
-        
-        # Optimize: keep only last 500 lines to prevent memory leaks
-        lines = new_text.split("\n")
-        if len(lines) > 500:
-            lines = lines[-500:]
-            new_text = "\n".join(lines)
-            
-        self.log_box.setText(new_text)
+        self._log_lines.append(f"[{ts}] {message}")
+        if getattr(self, "console_open", False):
+            self.log_box.setText("\n".join(self._log_lines))
 
     def _status(self, text: str, good: bool = True) -> None:
         color = END_PORTAL if good else "#ff6a6a"
         border = END_PORTAL if good else "#6a2a2a"
         self.status_pill.setText(f"●  {text.upper()}")
         self.status_pill.setStyleSheet(
-            f"color: {color}; background-color: {END_PANEL_RAISED}; border-radius: 12px; "
+            f"color: {color}; background-color: {END_PANEL_RAISED}; border-radius: 8px; "
             f"padding: 6px 16px; font-size: 11px; font-weight: bold; border: 1px solid {border};"
         )
 
     def _start_task(self, label: str, operation) -> None:
         if self._current_thread is not None and self._current_thread.isRunning():
             self._log("Wait for the current operation to complete.")
-            return
+            return False
         if self._current_thread is not None and not self._current_thread.isRunning():
             self._current_thread = None
         self._status(label)
@@ -3057,13 +3418,12 @@ class MinecraftLauncherApp(QMainWindow):
         self._current_thread = thread
         self._current_worker = worker
         thread.start()
-
-        # Watchdog: abort tasks that hang longer than 60 seconds
         watchdog = QTimer(self)
         watchdog.setSingleShot(True)
         watchdog.timeout.connect(lambda: self._on_task_hung(thread, watchdog, label))
         self._task_watchdog = watchdog
         watchdog.start(60000)
+        return True
 
     def _thread_done(self, thread: QThread) -> None:
         if self._current_thread is thread:
@@ -3107,6 +3467,9 @@ class MinecraftLauncherApp(QMainWindow):
     @pyqtSlot(str)
     def _on_task_error(self, message: str) -> None:
         logger.error("Task error: %s", message)
+        self.audio.resume_music()
+        self._mod_loading = False
+        self._pack_loading = False
         self._status("Error", good=False)
         self._log(f"ERROR: {message}")
         QMessageBox.critical(self, "NeoLauncher", message)
@@ -3118,12 +3481,16 @@ class MinecraftLauncherApp(QMainWindow):
         except Exception as exc:
             logger.error("Failed to list profiles: %s", exc, exc_info=True)
             profiles = []
+        signature = [(p.get("id"), p.get("name"), p.get("skin_path"), p.get("ram_gb")) for p in profiles]
+        changed = signature != getattr(self, "_profiles_signature", None)
+        self._profiles_signature = signature
         self.profiles = profiles
-        self._set_profiles(self.profiles)
-        self._render_profiles_grid()
-        self._render_installed_packs()
-        # Async versions fetch — never block the UI thread on network
-        if not self._versions_fetch_pending:
+        if changed:
+            self._set_profiles(self.profiles)
+            self._render_profiles_grid()
+            self._render_installed_packs()
+        # Async versions fetch — never block the UI thread on network (cached per type)
+        if not self._versions_fetch_pending and not self._versions_cache.get(self.version_type):
             self._versions_fetch_pending = True
             future = self.image_pool.submit(self._fetch_versions_task, self.version_type)
             future.add_done_callback(self._on_versions_job_done)
@@ -3153,6 +3520,7 @@ class MinecraftLauncherApp(QMainWindow):
             self._log(f"Failed to fetch release list: {result}")
             return
         self.remote_versions = result
+        self._versions_cache[self.version_type] = result
         logger.info("Fetched %d Minecraft versions", len(result))
         self.remote_version_menu.setText(result[0] if result else "Versions unavailable")
         self.mod_version_menu.setText(result[0] if result else "1.21.1")
@@ -3389,6 +3757,10 @@ class MinecraftLauncherApp(QMainWindow):
         profile = self._active_profile()
         self.play_button.setEnabled(bool(profile) and not profile.get("runtime_missing", False))
         username = str(self.config_data.get("username", "Player"))
+        if hasattr(self, "profile_username_input"):
+            profile_name = self.profile_username_input.text().strip()
+            if USERNAME_PATTERN.fullmatch(profile_name):
+                username = profile_name
         if hasattr(self, "skin_head_label"):
             self.skin_head_label.set_placeholder("" if self.skin_head_image else (username[:1].upper() or "N"))
         if hasattr(self, "sidebar_head"):
@@ -3461,8 +3833,11 @@ class MinecraftLauncherApp(QMainWindow):
         root = self._game_dir()
         ram = self._profile_ram(profile)
         java_path = str(self.config_data.get("java_path", ""))
-        width = int(self.config_data.get("window_width", 1280))
-        height = int(self.config_data.get("window_height", 720))
+        try:
+            width = min(7680, max(320, int(self.config_data.get("window_width", 1280))))
+            height = min(4320, max(240, int(self.config_data.get("window_height", 720))))
+        except (TypeError, ValueError):
+            width, height = 1280, 720
         jvm_args = self._jvm_preset_args()
         auto_backup = bool(self.config_data.get("auto_backup_saves", True))
         self.audio.pause_music()
@@ -3484,6 +3859,19 @@ class MinecraftLauncherApp(QMainWindow):
 
         self._start_task("Game launched", operation)
 
+    def _persist_profile_field(self, profile_id: str, **fields) -> None:
+        root = self._game_dir()
+        records = instance_manager._read_registry(root)
+        for record in records:
+            if record.get("id") == profile_id and not record.get("override_for"):
+                record.update(fields)
+                break
+        else:
+            record = {"id": profile_id}
+            record.update(fields)
+            records.append(record)
+        instance_manager._write_registry(root, records)
+
     def _select_skin(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(self, "Choose PNG player texture", "", "PNG skin (*.png)")
         if not selected:
@@ -3492,6 +3880,10 @@ class MinecraftLauncherApp(QMainWindow):
             size = skin_manager.validate_skin(selected)
             self.config_data["skin_path"] = selected
             self.config_data["skin_size"] = f"{size[0]}×{size[1]}"
+            profile = self._active_profile()
+            if profile:
+                profile["skin_path"] = selected
+                self._persist_profile_field(profile["id"], skin_path=selected)
             self._save_config()
             self._update_skin_preview()
         except (ValueError, OSError) as exc:
@@ -3500,14 +3892,27 @@ class MinecraftLauncherApp(QMainWindow):
     def _update_skin_preview(self) -> None:
         if not hasattr(self, "skin_texture_label"):
             return
-        source = str(self.config_data.get("skin_path", ""))
+        profile = self._active_profile()
+        source = str((profile or {}).get("skin_path") or self.config_data.get("skin_path", ""))
         if not source or not Path(source).is_file():
             self.skin_texture_label.set_placeholder("PNG\n64 × 64")
             self.skin_head_label.set_placeholder("N")
+            if hasattr(self, "profile_skin_head"):
+                self.profile_skin_head.set_placeholder("N")
+            if hasattr(self, "skin_3d_label"):
+                self.skin_3d_label.set_placeholder("No skin")
+            if hasattr(self, "skin_3d_caption"):
+                self.skin_3d_caption.setText("Select a skin to see the 3D preview.")
             self.skin_caption.setText("Choose a local skin")
             self.skin_caption.setStyleSheet(f"color: {END_MUTED}; font-size: 13px; font-weight: bold; background: transparent;")
+            self._skin_cache_key = None
             return
-            
+
+        cache_key = (source, Path(source).stat().st_mtime)
+        if getattr(self, "_skin_cache_key", None) == cache_key:
+            return
+        self._skin_cache_key = cache_key
+
         try:
             texture = skin_manager.make_texture_preview(source)
             pixmap = self._pil_to_pixmap(texture)
@@ -3519,16 +3924,34 @@ class MinecraftLauncherApp(QMainWindow):
             self.skin_caption.setText(Path(source).name)
             self.skin_caption.setStyleSheet(f"color: {END_TEXT}; font-size: 13px; font-weight: bold; background: transparent;")
             
-            head = skin_manager.make_preview(source, 38)
+            head = skin_manager.make_preview(source, 72)
             head_pix = self._pil_to_pixmap(head)
             self.skin_head_image = head_pix
             self.skin_head_label.setPixmap(
-                head_pix.scaled(38, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                head_pix.scaled(72, 72, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
             self.skin_head_label.setText("")
+            if hasattr(self, "profile_skin_head"):
+                self.profile_skin_head.setPixmap(
+                    head_pix.scaled(112, 112, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
+                self.profile_skin_head.setText("")
+
+            # 3D preview
+            if hasattr(self, "skin_3d_label"):
+                try:
+                    img3d = skin_manager.make_3d_preview(source, 256)
+                    pix3d = self._pil_to_pixmap(img3d)
+                    self.skin_3d_label.setPixmap(pix3d.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                    self.skin_3d_label.setText("")
+                    if hasattr(self, "skin_3d_caption"):
+                        self.skin_3d_caption.setText(Path(source).name)
+                except (ValueError, OSError) as exc:
+                    if hasattr(self, "skin_3d_caption"):
+                        self.skin_3d_caption.setText(f"3D preview unavailable: {exc}")
         except (ValueError, OSError) as exc:
             self.skin_caption.setText(f"Skin unavailable: {exc}")
-            self.skin_caption.setStyleSheet("color: #ffaaaa; font-size: 13px; font-weight: bold; background: transparent;")
+            self.skin_caption.setStyleSheet("color: {END_DANGER}; font-size: 13px; font-weight: bold; background: transparent;")
 
     @staticmethod
     def _pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -3541,31 +3964,148 @@ class MinecraftLauncherApp(QMainWindow):
         current = self.config_data.get("skin_model", "Classic")
         new_value = "Slim" if current == "Classic" else "Classic"
         self.config_data["skin_model"] = new_value
-        self.skin_model_btn.setText(new_value)
+        if hasattr(self, "skin_model_btn"):
+            self.skin_model_btn.setText(new_value)
+        if hasattr(self, "profile_skin_model_btn"):
+            self.profile_skin_model_btn.setText(new_value)
         self._save_config()
 
     def _configure_skin(self) -> None:
-        source = str(self.config_data.get("skin_path", ""))
         profile = self._active_profile()
         if not profile:
-            QMessageBox.critical(self, "Skin", "First install and select a Fabric or Forge profile.")
+            QMessageBox.critical(self, "Skin", "First create and select an instance (Fabric, Forge, NeoForge or Quilt recommended).")
             return
-        if profile["loader"] not in {"Fabric", "Forge"}:
-            QMessageBox.critical(self, "Skin", "CustomSkinLoader is compatible with Fabric or Forge profiles only.")
-            return
+        source = str(profile.get("skin_path") or self.config_data.get("skin_path", ""))
         if not source or not Path(source).is_file():
-            QMessageBox.critical(self, "Skin", "Choose a PNG skin file.")
+            QMessageBox.critical(self, "Skin", "Choose a PNG skin file first (Choose PNG), then press Apply Skin.")
             return
-            
+        try:
+            game_version, loader = launcher_core.profile_details(
+                self._game_dir(), str(profile.get("version") or profile.get("id", ""))
+            )
+        except Exception:
+            game_version = str(profile.get("game_version") or "")
+            loader = str(profile.get("loader") or "")
+        if not game_version:
+            game_version = str(profile.get("game_version") or "")
+        if not loader or loader == "Vanilla":
+            loader = str(profile.get("loader") or loader)
+        if loader == "Vanilla":
+            QMessageBox.critical(
+                self, "Skin",
+                "Local skins need a modded instance. Create a Fabric, Forge, NeoForge or Quilt "
+                "instance, select it, then press Apply Skin again. Your chosen skin file is already saved.",
+            )
+            return
         root = self._profile_dir(profile)
         username = str(self.config_data.get("username", "Player"))
         model = str(self.config_data.get("skin_model", "Classic"))
 
         def operation():
-            output = skin_manager.configure_skin(source, username, model, root, profile["game_version"], profile["loader"])
+            output = skin_manager.configure_skin(source, username, model, root, game_version, loader)
+            self._persist_profile_field(profile["id"], skin_path=source)
+            profile["skin_path"] = source
             return {"kind": "skin_configured", "path": str(output)}
 
         self._start_task("Configuring skin", operation)
+
+    def _toggle_mod_enabled(self, path: Path, enabled: bool) -> None:
+        current = path.suffix.lower() == ".jar"
+        if current == enabled:
+            self._installed_mods_profile = ""
+            self._refresh_installed_mods()
+            return
+        try:
+            active_dir = self._profile_dir()
+        except ValueError as exc:
+            QMessageBox.critical(self, "NeoLauncher", str(exc))
+            self._installed_mods_profile = ""
+            self._refresh_installed_mods()
+            return
+        try:
+            mod_manager.toggle_mod(path, active_dir)
+        except (OSError, ValueError) as exc:
+            logger.warning("Mod toggle failed: %s", exc)
+        finally:
+            self._installed_mods_profile = ""
+            self._refresh_installed_mods()
+
+    def _open_mod_editor(self) -> None:
+        try:
+            root = self._profile_dir()
+        except ValueError as exc:
+            QMessageBox.critical(self, "NeoLauncher", str(exc))
+            return
+        config_dir = root / "config"
+        if not config_dir.is_dir():
+            QMessageBox.information(self, "Mod Editor", "No config folder found for this instance.")
+            return
+        files = sorted(
+            (p for p in config_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".json", ".toml", ".cfg", ".properties", ".txt", ".yaml", ".yml"}),
+            key=lambda p: str(p.relative_to(config_dir)).lower(),
+        )
+        if not files:
+            QMessageBox.information(self, "Mod Editor", "No editable config files found.")
+            return
+
+        from PyQt6.QtWidgets import QListWidget, QSplitter
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Mod Config Editor")
+        dialog.resize(720, 520)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        list_widget = QListWidget()
+        for f in files:
+            list_widget.addItem(str(f.relative_to(config_dir)))
+        editor = QTextEdit()
+        editor.setStyleSheet(
+            "QTextEdit { background-color: %s; color: %s; border: 1px solid %s; border-radius: 8px; font-family: 'Consolas', monospace; font-size: 12px; }" % (END_PANEL, END_TEXT, END_BORDER)
+        )
+        splitter.addWidget(list_widget)
+        splitter.addWidget(editor)
+        splitter.setSizes([220, 500])
+        layout.addWidget(splitter, stretch=1)
+
+        current = {"path": None}
+
+        def load_item(item):
+            rel = item.text()
+            path = config_dir / rel
+            current["path"] = path
+            try:
+                editor.setPlainText(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError) as exc:
+                editor.setPlainText("Failed to read file: %s" % exc)
+
+        list_widget.currentItemChanged.connect(lambda cur, prev: load_item(cur) if cur else None)
+
+        btn_row = QHBoxLayout()
+        save_btn = EndButton("Save", variant="primary")
+        save_btn.setFixedHeight(36)
+        def save():
+            path = current["path"]
+            if path is None:
+                return
+            try:
+                path.write_text(editor.toPlainText(), encoding="utf-8")
+                QMessageBox.information(dialog, "Saved", "Saved %s." % path.name)
+            except OSError as exc:
+                QMessageBox.critical(dialog, "Save Failed", str(exc))
+        save_btn.clicked.connect(save)
+        btn_row.addWidget(save_btn)
+        btn_row.addStretch(1)
+        close_btn = EndButton("Close", variant="secondary")
+        close_btn.setFixedHeight(36)
+        close_btn.clicked.connect(dialog.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        if list_widget.count() > 0:
+            list_widget.setCurrentRow(0)
+        dialog.exec()
 
     def _refresh_installed_mods(self) -> None:
         if not hasattr(self, "installed_mods"):
@@ -3611,15 +4151,24 @@ class MinecraftLauncherApp(QMainWindow):
         name_lbl.setStyleSheet("font-size: 13px; font-weight: bold; background: transparent;")
         r_layout.addWidget(name_lbl, stretch=1)
 
-        toggle_btn = EndButton("Disable" if enabled else "Enable", variant="secondary")
-        toggle_btn.setFixedSize(90, 30)
-        toggle_btn.setStyleSheet(f"QPushButton {{ background-color: {END_PANEL_RAISED}; border-radius: 6px; font-size: 11px; }}")
-        toggle_btn.clicked.connect(lambda _: self._change_mod(path, False))
-        r_layout.addWidget(toggle_btn)
+        status_badge = EndLabel("Enabled" if enabled else "Disabled", kind="muted")
+        status_badge.setStyleSheet(
+            f"font-size: 10px; font-weight: bold; color: #0d0d16; border-radius: 6px; padding: 3px 8px;"
+            f" background-color: {END_STONE if enabled else END_DISABLED_BG};"
+        )
+        r_layout.addWidget(status_badge)
+
+        enable_box = QCheckBox("Enabled")
+        enable_box.setChecked(enabled)
+        enable_box.setStyleSheet(
+            f"QCheckBox {{ color: {END_TEXT}; font-size: 12px; background: transparent; }}"
+        )
+        enable_box.toggled.connect(lambda checked, p=path: self._toggle_mod_enabled(p, checked))
+        r_layout.addWidget(enable_box)
 
         del_btn = EndButton("Delete", variant="danger")
         del_btn.setFixedSize(80, 30)
-        del_btn.setStyleSheet("QPushButton { background-color: #3a1a1a; border-radius: 6px; font-size: 11px; } QPushButton:hover { background-color: #5a2a2a; }")
+        del_btn.setStyleSheet("QPushButton { background-color: {END_DANGER_BG}; border-radius: 6px; font-size: 11px; } QPushButton:hover { background-color: {END_DANGER_BG_HOVER}; }")
         del_btn.clicked.connect(lambda _: self._change_mod(path, True))
         r_layout.addWidget(del_btn)
 
@@ -3661,6 +4210,9 @@ class MinecraftLauncherApp(QMainWindow):
         self._search_mods()
 
     def _search_mods(self) -> None:
+        if self._current_thread is not None and self._current_thread.isRunning():
+            QTimer.singleShot(500, self._search_mods)
+            return
         query = self.mod_query.text().strip()
         version = self.mod_version_menu.text()
         loader = self.mod_loader_menu.text()
@@ -3669,32 +4221,34 @@ class MinecraftLauncherApp(QMainWindow):
         project_type = getattr(self, "mod_project_type", "mod")
         source = getattr(self, "mod_source", "modrinth")
 
-        # Reset pagination state for a new search
         self.mod_offset = 0
         self.mod_has_more = True
+        offset0 = 0
         self.mod_search_params = {
             "query": query, "version": version, "loader": loader,
             "category": category, "index": index, "project_type": project_type,
             "source": source,
         }
         self._mod_append_next = False
+        self._mod_loading = True
 
         def operation():
             if source == "curseforge":
                 hits = mod_manager.search_curseforge(
                     query, version, loader,
                     str(self.config_data.get("curseforge_api_key", "")),
-                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    limit=self.mod_search_limit, offset=offset0,
                 )
             else:
                 hits = mod_manager.search_mods(
                     query, version, loader,
-                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    limit=self.mod_search_limit, offset=offset0,
                     category=category, index=index, project_type=project_type,
                 )
-            return {"kind": "mods_found", "hits": hits, "version": version, "loader": loader, "offset": self.mod_offset}
+            return {"kind": "mods_found", "hits": hits, "version": version, "loader": loader, "offset": offset0}
 
-        self._start_task("Searching Modrinth", operation)
+        if not self._start_task("Searching Modrinth", operation):
+            self._mod_loading = False
 
     def _install_mod(self, hit: dict, version: str, loader: str) -> None:
         profile = self._active_profile()
@@ -3742,47 +4296,68 @@ class MinecraftLauncherApp(QMainWindow):
         self._start_task(f"Downloading {hit.get('title', 'mod')}", operation)
 
     def _search_packs(self) -> None:
+        if self._current_thread is not None and self._current_thread.isRunning():
+            QTimer.singleShot(500, self._search_packs)
+            return
         query = self.pack_query.text().strip()
         index = getattr(self, "pack_sort", "relevance")
 
         self.pack_offset = 0
         self.pack_has_more = True
+        offset0 = 0
         self.pack_search_params = {"query": query, "index": index}
         self._pack_append_next = False
+        self._pack_loading = True
 
         def operation():
             hits = modpack_manager.search_modpacks(
-                query, limit=self.pack_search_limit, offset=self.pack_offset, index=index,
+                query, limit=self.pack_search_limit, offset=offset0, index=index,
             )
-            return {"kind": "packs_found", "hits": hits, "offset": self.pack_offset}
+            return {"kind": "packs_found", "hits": hits, "offset": offset0}
 
-        self._start_task("Searching modpacks", operation)
+        if not self._start_task("Searching modpacks", operation):
+            self._pack_loading = False
 
     def _load_more_packs(self) -> None:
         if not getattr(self, "pack_has_more", False):
             return
+        if getattr(self, "_pack_loading", False):
+            return
+        if self._current_thread is not None and self._current_thread.isRunning():
+            QTimer.singleShot(700, self._load_more_packs)
+            return
         params = getattr(self, "pack_search_params", None)
         if not params:
             return
+        offset0 = self.pack_offset
         self._pack_append_next = True
+        self._pack_loading = True
 
         def operation():
             hits = modpack_manager.search_modpacks(
                 params["query"], limit=self.pack_search_limit,
-                offset=self.pack_offset, index=params.get("index", "relevance"),
+                offset=offset0, index=params.get("index", "relevance"),
             )
-            return {"kind": "packs_found", "hits": hits, "offset": self.pack_offset}
+            return {"kind": "packs_found", "hits": hits, "offset": offset0}
 
-        self._start_task("Loading more modpacks", operation)
+        if not self._start_task("Loading more modpacks", operation):
+            self._pack_loading = False
+            self._pack_append_next = False
 
     def _on_pack_scroll(self, value: int) -> None:
         if not getattr(self, "pack_has_more", False):
+            return
+        if getattr(self, "_pack_loading", False):
             return
         bar = self.sender()
         if bar is None:
             return
         if value >= bar.maximum() - 15:
-            self._load_more_packs()
+            timer = getattr(self, "_pack_scroll_timer", None)
+            if timer is not None:
+                timer.start()
+            else:
+                self._load_more_packs()
 
     def _open_pack_sort_menu(self) -> None:
         options = [
@@ -3887,7 +4462,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         if profile.get("runtime_missing"):
             miss = EndLabel("Runtime not installed. Delete the instance or restore the version.", kind="danger")
-            miss.setStyleSheet("font-size: 10px; color: #ffaaaa; background: transparent;")
+            miss.setStyleSheet("font-size: 10px; color: {END_DANGER}; background: transparent;")
             c_layout.addWidget(miss, 3, 0)
 
         actions = QFrame()
@@ -4003,13 +4578,14 @@ class MinecraftLauncherApp(QMainWindow):
         col = 0
         row = 0
         max_cols = 3
+        stems = self._installed_stems() if kind == "mod" else set()
 
         for hit in hits:
             project_id = str(hit.get("project_id", hit.get("slug", "")))
 
             if kind == "mod":
                 compatible = self._check_mod_compat(hit, mod_version, mod_loader)
-                installed = self._is_mod_installed(project_id)
+                installed = self._is_mod_installed(project_id, stems)
                 card = self._mod_card(hit, mod_version, mod_loader, installed=installed,
                                       compatible=compatible,
                                       on_install=lambda item: self._install_mod(item, mod_version, mod_loader))
@@ -4029,6 +4605,7 @@ class MinecraftLauncherApp(QMainWindow):
         profile_loader = profile.get("loader", "") if profile else ""
         mod_version = version or profile_version
         mod_loader = loader or profile_loader
+        stems = self._installed_stems()
 
         col = 0
         row = 0
@@ -4041,7 +4618,7 @@ class MinecraftLauncherApp(QMainWindow):
         for hit in hits:
             project_id = str(hit.get("project_id", hit.get("slug", "")))
             compatible = self._check_mod_compat(hit, mod_version, mod_loader)
-            installed = self._is_mod_installed(project_id)
+            installed = self._is_mod_installed(project_id, stems)
             card = self._mod_card(hit, mod_version, mod_loader, installed=installed,
                                   compatible=compatible,
                                   on_install=lambda item: self._install_mod(item, mod_version, mod_loader))
@@ -4072,38 +4649,53 @@ class MinecraftLauncherApp(QMainWindow):
     def _load_more_mods(self) -> None:
         if not self.mod_has_more:
             return
+        if getattr(self, "_mod_loading", False):
+            return
         if not self.mod_search_params:
             return
+        if self._current_thread is not None and self._current_thread.isRunning():
+            QTimer.singleShot(700, self._load_more_mods)
+            return
         p = self.mod_search_params
+        offset0 = self.mod_offset
         self._mod_append_next = True
+        self._mod_loading = True
 
         def operation():
             if p.get("source") == "curseforge":
                 hits = mod_manager.search_curseforge(
                     p["query"], p["version"], p["loader"],
                     str(self.config_data.get("curseforge_api_key", "")),
-                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    limit=self.mod_search_limit, offset=offset0,
                 )
             else:
                 hits = mod_manager.search_mods(
                     p["query"], p["version"], p["loader"],
-                    limit=self.mod_search_limit, offset=self.mod_offset,
+                    limit=self.mod_search_limit, offset=offset0,
                     category=p.get("category", "All"), index=p.get("index", "relevance"),
                     project_type=p.get("project_type", "mod"),
                 )
             return {"kind": "mods_found", "hits": hits, "version": p["version"], "loader": p["loader"],
-                    "offset": self.mod_offset}
+                    "offset": offset0}
 
-        self._start_task("Loading more mods", operation)
+        if not self._start_task("Loading more mods", operation):
+            self._mod_loading = False
+            self._mod_append_next = False
 
     def _on_mod_scroll(self, value: int) -> None:
         if not self.mod_has_more:
+            return
+        if getattr(self, "_mod_loading", False):
             return
         bar = self.sender()
         if bar is None:
             return
         if value >= bar.maximum() - 15:
-            self._load_more_mods()
+            timer = getattr(self, "_mod_scroll_timer", None)
+            if timer is not None:
+                timer.start()
+            else:
+                self._load_more_mods()
 
     def _check_mod_compat(self, hit: dict, version: str, loader: str) -> bool:
         if not version or not loader:
@@ -4121,22 +4713,26 @@ class MinecraftLauncherApp(QMainWindow):
                 return True
         return False
 
-    def _is_mod_installed(self, project_id: str) -> bool:
+    def _installed_stems(self) -> set[str]:
         profile = self._active_profile()
         if not profile:
-            return False
-        instance_dir = instance_manager.profile_directory(
-            Path(self._game_dir()), profile
-        )
+            return set()
+        instance_dir = instance_manager.profile_directory(Path(self._game_dir()), profile)
+        stems = set()
         for sub in mod_manager.PROJECT_DIRS.values():
             directory = instance_dir / sub
             if not directory.is_dir():
                 continue
             for item in directory.iterdir():
                 if item.is_file() and item.suffix.lower() in {".jar", ".zip"}:
-                    if project_id.lower() in item.stem.lower():
-                        return True
-        return False
+                    stems.add(item.stem.lower())
+        return stems
+
+    def _is_mod_installed(self, project_id: str, stems: set[str] | None = None) -> bool:
+        if stems is None:
+            stems = self._installed_stems()
+        needle = project_id.lower()
+        return any(needle in stem for stem in stems)
 
     def _open_mod_version_menu(self) -> None:
         if not self.remote_versions:
@@ -4298,7 +4894,7 @@ class MinecraftLauncherApp(QMainWindow):
         if key == "curseforge" and not str(self.config_data.get("curseforge_api_key", "")).strip():
             QMessageBox.critical(
                 self, "CurseForge",
-                "Додайте curseforge_api_key у config.json, щоб використовувати CurseForge API.",
+                "Add curseforge_api_key to config.json to use the CurseForge API.",
             )
             return
         self.mod_source = key
@@ -4382,15 +4978,22 @@ class MinecraftLauncherApp(QMainWindow):
         if cached is not None:
             self.signals_icon.emit(kind, project_id, cached)
             return
+        key = (kind, project_id)
+        if key in self._icon_inflight:
+            return
+        self._icon_inflight.add(key)
         future = self.image_pool.submit(mod_manager.fetch_project_icon, url)
 
-        def completed(job) -> None:
+        def completed(job, key=key, kind=kind, project_id=project_id) -> None:
+            self._icon_inflight.discard(key)
             try:
                 data = job.result()
-                self._icon_mem_cache[project_id] = data
-                self.signals_icon.emit(kind, project_id, data)
             except Exception:
                 return
+            self._icon_mem_cache[project_id] = data
+            while len(self._icon_mem_cache) > 300:
+                self._icon_mem_cache.pop(next(iter(self._icon_mem_cache)), None)
+            self.signals_icon.emit(kind, project_id, data)
 
         future.add_done_callback(completed)
 
@@ -4538,7 +5141,7 @@ class MinecraftLauncherApp(QMainWindow):
             self.java_status.setStyleSheet(f"color: {END_STONE}; font-size: 13px; background: transparent;")
         else:
             self.java_status.setText("Java not detected")
-            self.java_status.setStyleSheet("color: #ffaaaa; font-size: 13px; background: transparent;")
+            self.java_status.setStyleSheet("color: {END_DANGER}; font-size: 13px; background: transparent;")
 
     def _install_java(self, version: str) -> None:
         api_url = next((u for lbl, v, u in JAVA_VERSIONS if v == version), None)
@@ -4655,6 +5258,7 @@ class MinecraftLauncherApp(QMainWindow):
                 self._track_distinct("loaders_used", "loaders_seen", profile["loader"])
             self._log(f"Profile {result['profile_id']} installed.")
         elif kind == "mods_found":
+            self._mod_loading = False
             if getattr(self, "_mod_append_next", False):
                 self._append_mod_cards(result["hits"], result["version"], result["loader"])
             else:
@@ -4666,6 +5270,7 @@ class MinecraftLauncherApp(QMainWindow):
                 self.mod_count_label.setText(f"{self.mod_offset} mods loaded")
             self._log(f"Modrinth: found {len(result['hits'])} mods.")
         elif kind == "packs_found":
+            self._pack_loading = False
             if getattr(self, "_pack_append_next", False):
                 self._append_pack_cards(result["hits"])
             else:
@@ -4733,6 +5338,9 @@ class MinecraftLauncherApp(QMainWindow):
                 if profile:
                     future = self.image_pool.submit(crash_analyzer.analyze, self._profile_dir(profile))
                     future.add_done_callback(self._deliver_crash)
+        elif kind == "uninstalling":
+            self._log(f"Uninstalling: removed {result['removed']} instances.")
+            self._self_delete()
         elif kind == "mods_exported":
             self._log(f"Exported {result['count']} files to {result['path']}")
         elif kind == "mods_imported":
@@ -4772,10 +5380,36 @@ class MinecraftLauncherApp(QMainWindow):
             self.changelog_text.setText("You're up to date.")
         elif kind == "update_error":
             self.update_status.setText("Update check failed")
-            self.update_status.setStyleSheet("color: #ffaaaa; font-size: 14px; background: transparent;")
+            self.update_status.setStyleSheet("color: {END_DANGER}; font-size: 14px; background: transparent;")
             self.update_info.setText(result.get("error", "Unknown error"))
             self.check_update_btn.setEnabled(True)
             self.check_update_btn.setText("Check for Updates")
+
+    def _self_delete(self) -> None:
+        import subprocess
+        import sys
+        exe = sys.executable
+        try:
+            if paths.is_frozen():
+                subprocess.Popen(
+                    f'timeout /t 3 >nul & del /f /q "{exe}"',
+                    shell=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+        except OSError:
+            pass
+        self.close()
+
+    def _refresh_settings(self) -> None:
+        if hasattr(self, "cfg_username"):
+            self.cfg_username.setText(str(self.config_data.get("username", "Player")))
+            self.cfg_gamedir.setText(str(self.config_data.get("game_dir", "")))
+            self.cfg_ram.setText(str(self.config_data.get("ram_gb", 4)))
+            self.cfg_java.setText(str(self.config_data.get("java_path", "")))
+            self.cfg_cf_key.setText(str(self.config_data.get("curseforge_api_key", "")))
+            self.cfg_music.setChecked(bool(self.config_data.get("background_music", True)))
+            self.cfg_sfx.setChecked(bool(self.config_data.get("easter_egg_sound", True)))
+            self.cfg_autobackup.setChecked(bool(self.config_data.get("auto_backup_saves", True)))
 
     def _deliver_crash(self, job) -> None:
         try:
@@ -4788,7 +5422,39 @@ class MinecraftLauncherApp(QMainWindow):
 
     @pyqtSlot(object)
     def _show_crash_hint(self, payload) -> None:
-        QMessageBox.warning(self, payload.get("title", "Game Crashed"), payload.get("hint", ""))
+        title = payload.get("title", "Game Crashed")
+        hint = payload.get("hint", "")
+        mod = payload.get("mod")
+        if mod:
+            hint = hint + f"\n\nSuspected mod: {mod}"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(title)
+        box.setText(hint)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        if mod:
+            disable_btn = box.addButton("Disable suspected mod", QMessageBox.ButtonRole.ActionRole)
+        open_btn = box.addButton("Open instance folder", QMessageBox.ButtonRole.ActionRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if mod and clicked is disable_btn:
+            try:
+                profile = self._active_profile()
+                if profile:
+                    for pth in mod_manager.list_mods(self._profile_dir(profile)):
+                        if mod.lower() in pth.name.lower():
+                            mod_manager.toggle_mod(pth, self._profile_dir(profile))
+                            self._log(f"Disabled mod: {pth.name}")
+                    self._installed_mods_profile = ""
+                    self._refresh_installed_mods()
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "NeoLauncher", str(exc))
+        if clicked is open_btn:
+            try:
+                import os
+                os.startfile(str(self._profile_dir()))
+            except (OSError, AttributeError):
+                pass
 
     def _download_update(self) -> None:
         QMessageBox.information(
@@ -4797,6 +5463,9 @@ class MinecraftLauncherApp(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.audio.stop()
+        if self._current_thread is not None:
+            self._current_thread.quit()
+            self._current_thread.wait(1000)
         self.image_pool.shutdown(wait=False, cancel_futures=True)
         event.accept()
 

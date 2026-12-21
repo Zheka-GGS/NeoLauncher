@@ -90,6 +90,8 @@ class AudioManager:
                 self._teleport_output = QAudioOutput()
                 self._teleport_output.setVolume(self._sfx_volume)
                 self._teleport.setAudioOutput(self._teleport_output)
+            if self._teleport is not None and self._teleport.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                return
             self._teleport.setSource(QUrl.fromLocalFile(str(path)))
             self._teleport.play()
         except Exception as exc:

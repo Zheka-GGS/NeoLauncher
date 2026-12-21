@@ -56,6 +56,15 @@ def make_texture_preview(source: str | Path, scale: int = 3) -> Image.Image:
     return canvas
 
 
+def _base_game_version(version: str) -> str:
+    text = str(version or "").strip()
+    match = re.match(r"(\d+\.\d+(?:\.\d+)?)", text)
+    if match:
+        return match.group(1)
+    match = re.search(r"-(\d+\.\d+(?:\.\d+)?)\s*$", text)
+    return match.group(1) if match else text
+
+
 def configure_skin(
     source: str | Path,
     username: str,
@@ -72,37 +81,51 @@ def configure_skin(
         raise ValueError("Unknown skin model.")
     if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
         raise ValueError("Skin username must contain 3–16 Latin letters, digits, or _.")
-    if loader not in {"Fabric", "Forge"}:
-        raise RuntimeError("CustomSkinLoader requires a Fabric or Forge profile. First install and select such a profile.")
+    game_version = _base_game_version(game_version)
+    loader_api = {"fabric": "fabric", "forge": "forge", "neoforge": "neoforge", "quilt": "quilt"}.get(
+        str(loader or "").strip().lower()
+    )
+    if loader_api is None:
+        raise RuntimeError(
+            "CustomSkinLoader requires a Fabric, Forge, NeoForge or Quilt profile. "
+            "First install and select such a profile."
+        )
     validate_skin(source)
     root = Path(game_dir).expanduser().resolve()
     mods_dir = mods_directory(root)
 
-    versions_response = requests.get(
-        f"{API}/project/customskinloader/version",
-        params={
-            "game_versions": json.dumps([game_version]),
-            "loaders": json.dumps([loader.lower()]),
-        },
-        headers={"User-Agent": USER_AGENT},
-        timeout=20,
-    )
-    versions_response.raise_for_status()
-    versions = versions_response.json()
-    if not versions:
-        raise RuntimeError(f"CustomSkinLoader has no compatible version for {loader} and Minecraft {game_version}.")
-    version_files = versions[0].get("files", [])
-    mod_file = next((item for item in version_files if item.get("primary")), version_files[0] if version_files else None)
-    if not mod_file or not mod_file.get("url"):
-        raise RuntimeError("Modrinth did not return a CustomSkinLoader file.")
-    mod_filename = Path(mod_file["url"].split("?")[0]).name
-    if not mod_filename.lower().endswith(".jar"):
-        raise RuntimeError("Modrinth returned a CustomSkinLoader file that is not a JAR mod.")
-    mod_path = mods_dir / mod_filename
-    if mod_path.exists() and (mod_path.is_symlink() or not hashes_match(mod_path, mod_file.get("hashes", {}))):
-        raise RuntimeError("Existing CustomSkinLoader file is corrupted or is a symlink. Delete it manually and retry.")
-    if not mod_path.exists():
-        download_file(mod_file["url"], mod_path, mod_file.get("hashes"))
+    try:
+        versions_response = requests.get(
+            f"{API}/project/customskinloader/version",
+            params={
+                "game_versions": json.dumps([game_version]),
+                "loaders": json.dumps([loader_api]),
+            },
+            headers={"User-Agent": USER_AGENT},
+            timeout=20,
+        )
+        versions_response.raise_for_status()
+        versions = versions_response.json()
+        if not versions:
+            raise RuntimeError(f"CustomSkinLoader has no compatible version for {loader} and Minecraft {game_version}.")
+        version_files = versions[0].get("files", [])
+        mod_file = next((item for item in version_files if item.get("primary")), version_files[0] if version_files else None)
+        if not mod_file or not mod_file.get("url"):
+            raise RuntimeError("Modrinth did not return a CustomSkinLoader file.")
+        mod_filename = Path(mod_file["url"].split("?")[0]).name
+        if not mod_filename.lower().endswith(".jar"):
+            raise RuntimeError("Modrinth returned a CustomSkinLoader file that is not a JAR mod.")
+        mod_path = mods_dir / mod_filename
+        if mod_path.exists() and (mod_path.is_symlink() or not hashes_match(mod_path, mod_file.get("hashes", {}))):
+            raise RuntimeError("Existing CustomSkinLoader file is corrupted or is a symlink. Delete it manually and retry.")
+        if not mod_path.exists():
+            download_file(mod_file["url"], mod_path, mod_file.get("hashes"))
+    except requests.RequestException as exc:
+        logger.warning("CustomSkinLoader download failed (%s); installing local skin files only.", exc)
+    except RuntimeError as exc:
+        if "corrupted" in str(exc) or "symlink" in str(exc):
+            raise
+        logger.warning("CustomSkinLoader unavailable (%s); installing local skin files only.", exc)
 
     csl_dir = _ensure_child_directory(root, "CustomSkinLoader")
     local_dir = _ensure_child_directory(csl_dir, "LocalSkin")
@@ -203,5 +226,101 @@ def list_skins(game_dir: str | Path) -> list[Path]:
 
 def skin_path_for(username: str, game_dir: str | Path) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
-        raise ValueError("Некоректний нікнейм для скіна.")
+        raise ValueError("Invalid username for skin.")
     return skins_directory(game_dir) / f"{username}.png"
+
+
+def make_3d_preview(source: str | Path, size: int = 256) -> Image.Image:
+    validate_skin(source)
+    with Image.open(source).convert("RGBA") as opened:
+        skin = opened.copy()
+    modern = skin.height == 64
+    cell = max(2, size // 36)
+
+    def region(box: tuple[int, int, int, int]) -> Image.Image:
+        return skin.crop(box)
+
+    def scaled(tex: Image.Image, units_w: int, units_h: int) -> Image.Image:
+        return tex.resize((max(1, units_w * cell), max(1, units_h * cell)), Image.Resampling.NEAREST)
+
+    def shade(tex: Image.Image, alpha: int = 60) -> Image.Image:
+        veil = Image.new("RGBA", tex.size, (0, 0, 0, alpha))
+        return Image.alpha_composite(tex.convert("RGBA"), veil)
+
+    def paste_quad(canvas: Image.Image, tex: Image.Image, corners) -> None:
+        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = corners
+        left = int(min(x0, x1, x2, x3))
+        top = int(min(y0, y1, y2, y3))
+        right = int(max(x0, x1, x2, x3)) + 1
+        bottom = int(max(y0, y1, y2, y3)) + 1
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            return
+        tw, th = tex.size
+        exx, exy = (x1 - x0) / tw, (y1 - y0) / tw
+        eyx, eyy = (x3 - x0) / th, (y3 - y0) / th
+        det = exx * eyy - exy * eyx
+        if abs(det) < 1e-9:
+            return
+        inv00, inv01 = eyy / det, -eyx / det
+        inv10, inv11 = -exy / det, exx / det
+        dx0, dy0 = left - x0, top - y0
+        data = (inv00, inv01, inv00 * dx0 + inv01 * dy0,
+                inv10, inv11, inv10 * dx0 + inv11 * dy0)
+        tile = tex.transform((width, height), Image.Transform.AFFINE, data,
+                             resample=Image.Resampling.NEAREST)
+        mask = Image.new("L", (width, height), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.polygon([(x0 - left, y0 - top), (x1 - left, y1 - top),
+                      (x2 - left, y2 - top), (x3 - left, y3 - top)], fill=255)
+        layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        layer.paste(tile, (0, 0), mask)
+        canvas.alpha_composite(layer, (left, top))
+
+    flip = Image.Transpose.FLIP_LEFT_RIGHT
+    arm_r_front = region((36, 52, 40, 64)) if modern else region((44, 20, 48, 32)).transpose(flip)
+    arm_r_side = region((40, 52, 44, 64)) if modern else region((48, 20, 52, 32))
+    leg_r_front = region((20, 52, 24, 64)) if modern else region((4, 20, 8, 32)).transpose(flip)
+    leg_r_side = region((24, 52, 28, 64)) if modern else region((8, 20, 12, 32))
+
+    fig_w, fig_h = 19 * cell, 36 * cell
+    canvas = Image.new("RGBA", (max(size, fig_w), max(size, fig_h)), (0, 0, 0, 0))
+    ox = (canvas.width - fig_w) // 2
+    oy = (canvas.height - 34 * cell) // 2 - 2 * cell
+
+    def part(front: Image.Image, side: Image.Image, ux: int, uy: int, wu: int, hu: int) -> None:
+        x, y = ox + ux * cell, oy + uy * cell
+        canvas.alpha_composite(scaled(front, wu, hu), (x, y))
+        strip_w = max(cell, wu * cell // 4)
+        strip = shade(side.resize((strip_w, hu * cell), Image.Resampling.NEAREST))
+        canvas.alpha_composite(strip, (x + wu * cell - strip_w, y))
+
+    part(region((4, 20, 8, 32)), region((8, 20, 12, 32)), 4, 24, 4, 12)
+    part(leg_r_front, leg_r_side, 8, 24, 4, 12)
+    part(region((44, 20, 48, 32)), region((48, 20, 52, 32)), 0, 12, 4, 12)
+    part(region((20, 20, 28, 32)), region((28, 20, 32, 32)), 4, 12, 8, 12)
+    part(arm_r_front, arm_r_side, 12, 12, 4, 12)
+    if modern:
+        part(region((4, 36, 8, 48)), region((8, 36, 12, 48)), 4, 24, 4, 12)
+        part(region((44, 36, 48, 48)), region((48, 36, 52, 48)), 0, 12, 4, 12)
+        part(region((20, 36, 28, 48)), region((28, 36, 32, 48)), 4, 12, 8, 12)
+
+    fx, fy = ox + 4 * cell, oy + 4 * cell
+    fw, fh = 8 * cell, 8 * cell
+    depth_x, depth_y = 3 * cell, -2 * cell
+    paste_quad(canvas, shade(scaled(region((16, 8, 24, 16)), 8, 8)),
+               [(fx + fw, fy), (fx + fw + depth_x, fy + depth_y),
+                (fx + fw + depth_x, fy + fh + depth_y), (fx + fw, fy + fh)])
+    paste_quad(canvas, scaled(region((8, 0, 16, 8)), 8, 8),
+               [(fx + depth_x, fy + depth_y), (fx + fw + depth_x, fy + depth_y),
+                (fx + fw, fy), (fx, fy)])
+    canvas.alpha_composite(scaled(region((8, 8, 16, 16)), 8, 8), (fx, fy))
+    if modern:
+        paste_quad(canvas, shade(scaled(region((48, 8, 56, 16)), 8, 8)),
+                   [(fx + fw, fy), (fx + fw + depth_x, fy + depth_y),
+                    (fx + fw + depth_x, fy + fh + depth_y), (fx + fw, fy + fh)])
+        paste_quad(canvas, scaled(region((40, 0, 48, 8)), 8, 8),
+                   [(fx + depth_x, fy + depth_y), (fx + fw + depth_x, fy + depth_y),
+                    (fx + fw, fy), (fx, fy)])
+        canvas.alpha_composite(scaled(region((40, 8, 48, 16)), 8, 8), (fx, fy))
+    return canvas.crop((0, 0, size, size)) if canvas.size != (size, size) else canvas

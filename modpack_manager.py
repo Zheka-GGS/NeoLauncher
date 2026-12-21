@@ -343,7 +343,7 @@ def install_modpack(project_id: str, game_dir: str | Path, progress=None) -> dic
         archive_path = Path(temp_dir) / "pack.mrpack"
         download_file(
             pack_file["url"], archive_path, pack_file.get("hashes"), MAX_ARCHIVE_BYTES,
-            (lambda current, total: progress("Завантаження архіву .mrpack", current, total)) if progress else None,
+            (lambda current, total: progress("Downloading .mrpack archive", current, total)) if progress else None,
         )
         return _install_archive(archive_path, root, project_id, version_id, pack_name, progress)
 

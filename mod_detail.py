@@ -69,7 +69,7 @@ class ModDetailDialog(QDialog):
         self.setWindowTitle("Modrinth · NeoLauncher")
         self.resize(860, 640)
         self.setMinimumSize(640, 480)
-        self.setStyleSheet(f"QDialog {{ background-color: {parent.styleSheet() and '#050508' or '#050508'}; }}")
+        self.setStyleSheet(f"QDialog {{ background-color: {parent.styleSheet() and '#0b0b12' or '#0b0b12'}; }}")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -77,7 +77,7 @@ class ModDetailDialog(QDialog):
 
         # ── Top bar: back + install ────────────────────────────────
         top = QFrame()
-        top.setStyleSheet("QFrame { background-color: #0f0f1a; border-bottom: 1px solid #2d1b4d; }")
+        top.setStyleSheet("QFrame { background-color: #12121c; border-bottom: 1px solid #24243a; }")
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(16, 10, 16, 10)
         top_layout.setSpacing(10)
@@ -85,9 +85,9 @@ class ModDetailDialog(QDialog):
         self.back_btn = QPushButton("← Back")
         self.back_btn.setFixedHeight(36)
         self.back_btn.setStyleSheet(
-            "QPushButton { background-color: #1a1a2e; color: #e8eaf6; border: 1px solid #2d1b4d;"
+            "QPushButton { background-color: #1b1b29; color: #e9e9f2; border: 1px solid #24243a;"
             " border-radius: 8px; padding: 6px 14px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #bc13fe; }"
+            "QPushButton:hover { background-color: #00d4aa; }"
         )
         self.back_btn.clicked.connect(self.accept)
         top_layout.addWidget(self.back_btn)
@@ -96,10 +96,10 @@ class ModDetailDialog(QDialog):
         self.install_btn = QPushButton("Install")
         self.install_btn.setFixedHeight(36)
         self.install_btn.setStyleSheet(
-            "QPushButton { background-color: #bc13fe; color: #e8eaf6; border: none;"
+            "QPushButton { background-color: #00d4aa; color: #e9e9f2; border: none;"
             " border-radius: 8px; padding: 6px 18px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #d336ff; }"
-            "QPushButton:disabled { background-color: #2a2a40; color: #555566; }"
+            "QPushButton:hover { background-color: #3df0c8; }"
+            "QPushButton:disabled { background-color: #1b1b29; color: #5a5a6e; }"
         )
         self.install_btn.clicked.connect(self._trigger_install)
         top_layout.addWidget(self.install_btn)
@@ -110,9 +110,9 @@ class ModDetailDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet(
             "QScrollArea { border: none; background: transparent; }"
-            "QScrollBar:vertical { background: #0f0f1a; width: 12px; border-radius: 6px; }"
-            "QScrollBar::handle:vertical { background: #1a1a2e; border-radius: 6px; min-height: 44px; }"
-            "QScrollBar::handle:vertical:hover { background: #bc13fe; }"
+            "QScrollBar:vertical { background: #12121c; width: 12px; border-radius: 6px; }"
+            "QScrollBar::handle:vertical { background: #1b1b29; border-radius: 6px; min-height: 44px; }"
+            "QScrollBar::handle:vertical:hover { background: #00d4aa; }"
             "QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }"
             "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }"
         )
@@ -135,7 +135,7 @@ class ModDetailDialog(QDialog):
         self.icon_label.setFixedSize(112, 112)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_label.setStyleSheet(
-            "QLabel { background-color: #1a1a2e; border-radius: 16px; border: 1px solid #2d1b4d; }"
+            "QLabel { background-color: #1b1b29; border-radius: 8px; border: 1px solid #24243a; }"
         )
         initial = str(hit.get("title", hit.get("slug", "?")))[:1].upper() or "?"
         self.icon_label.setText(initial)
@@ -148,24 +148,24 @@ class ModDetailDialog(QDialog):
         tc_layout.setSpacing(6)
 
         self.title_label = QLabel(str(hit.get("title", hit.get("slug", "Unknown"))))
-        self.title_label.setStyleSheet("color: #e8eaf6; font-size: 24px; font-weight: 800; background: transparent;")
+        self.title_label.setStyleSheet("color: #e9e9f2; font-size: 24px; font-weight: 800; background: transparent;")
         self.title_label.setWordWrap(True)
         tc_layout.addWidget(self.title_label)
 
         author = QLabel(f"Author: {hit.get('author', 'Unknown')}")
-        author.setStyleSheet("color: #8a8a9e; font-size: 13px; background: transparent;")
+        author.setStyleSheet("color: #8a8a9d; font-size: 13px; background: transparent;")
         tc_layout.addWidget(author)
 
         stats = QLabel(
             f"{int(hit.get('downloads', 0)):,} downloads  ·  {int(hit.get('follows', 0)):,} followers"
         )
-        stats.setStyleSheet("color: #8a8a9e; font-size: 12px; background: transparent;")
+        stats.setStyleSheet("color: #8a8a9d; font-size: 12px; background: transparent;")
         tc_layout.addWidget(stats)
 
         cats = hit.get("categories", []) or []
         if cats:
             cat_lbl = QLabel("  ·  ".join(str(c) for c in cats[:6]))
-            cat_lbl.setStyleSheet("color: #bc13fe; font-size: 11px; font-weight: bold; background: transparent;")
+            cat_lbl.setStyleSheet("color: #00d4aa; font-size: 11px; font-weight: bold; background: transparent;")
             cat_lbl.setWordWrap(True)
             tc_layout.addWidget(cat_lbl)
 
@@ -176,8 +176,8 @@ class ModDetailDialog(QDialog):
         # ── Description ────────────────────────────────────────────
         self.desc_label = QLabel("Loading description…")
         self.desc_label.setStyleSheet(
-            "color: #e8eaf6; font-size: 13px; background: #0f0f1a; border: 1px solid #2d1b4d;"
-            " border-radius: 12px; padding: 16px;"
+            "color: #e9e9f2; font-size: 13px; background: #12121c; border: 1px solid #24243a;"
+            " border-radius: 8px; padding: 16px;"
         )
         self.desc_label.setWordWrap(True)
         self.desc_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -195,8 +195,8 @@ class ModDetailDialog(QDialog):
         # ── Versions ───────────────────────────────────────────────
         self.versions_label = QLabel("Loading versions…")
         self.versions_label.setStyleSheet(
-            "color: #8a8a9e; font-size: 12px; background: #0f0f1a; border: 1px solid #2d1b4d;"
-            " border-radius: 12px; padding: 12px;"
+            "color: #8a8a9d; font-size: 12px; background: #12121c; border: 1px solid #24243a;"
+            " border-radius: 8px; padding: 12px;"
         )
         self.versions_label.setWordWrap(True)
         body_layout.addWidget(self.versions_label)
@@ -291,7 +291,7 @@ class ModDetailDialog(QDialog):
         lbl.setFixedSize(180, 110)
         lbl.setPixmap(pix.scaled(180, 110, Qt.AspectRatioMode.KeepAspectRatio,
                                  Qt.TransformationMode.SmoothTransformation))
-        lbl.setStyleSheet("QLabel { background-color: #1a1a2e; border-radius: 10px; border: 1px solid #2d1b4d; }")
+        lbl.setStyleSheet("QLabel { background-color: #1b1b29; border-radius: 8px; border: 1px solid #24243a; }")
         self.gallery_layout.insertWidget(self.gallery_layout.count() - 1, lbl)
 
     @staticmethod
