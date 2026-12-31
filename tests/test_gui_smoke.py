@@ -33,6 +33,7 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertTrue(callable(minecraft_launcher_lib.runtime.install_jvm_runtime))
 
         app = QApplication.instance() or QApplication([])
+        type(self).app = app  # must outlive the cleanup that closes the window
         app.setStyleSheet(theme.app_stylesheet())
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
