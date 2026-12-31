@@ -53,7 +53,7 @@ class GuiSmokeTest(unittest.TestCase):
             "game_dir": str(game), "username": "Tester",
             "background_music": False, "easter_egg_sound": False,
         }), encoding="utf-8")
-        fake_game = [sys.executable, "-c", "print('hello'); import time; time.sleep(60)"]
+        fake_game = [sys.executable, "-c", "print('hello', flush=True); import time; time.sleep(60)"]
 
         def fake_install(project_id, version, loader, directory, progress=None, kind="mod", **extra):
             mods = Path(directory) / "mods"
@@ -170,6 +170,7 @@ class GuiSmokeTest(unittest.TestCase):
         library.play()
         wait(lambda: window.games.is_running(first_profile["id"]))
         self.assertEqual(library.play_button.text(), "STOP")
+        wait(lambda: "hello" in window.log_view.toPlainText())
         shot(window, "running")
         library.play()
         wait(lambda: not window.games.running())

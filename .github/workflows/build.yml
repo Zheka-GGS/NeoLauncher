@@ -61,7 +61,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Print screenshots for review
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         shell: pwsh
         run: if (Test-Path screenshots) { python tools/print_screenshots.py screenshots }
 
