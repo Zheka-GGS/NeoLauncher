@@ -100,7 +100,7 @@ class GuiSmokeTest(unittest.TestCase):
         screenshots = os.environ.get("NEO_SCREENSHOTS")
         if screenshots:
             Path(screenshots).mkdir(parents=True, exist_ok=True)
-            for page in ("home", "profiles", "mods"):
+            for page in ("home", "profiles", "mods", "packs", "java", "updates", "achievements", "settings"):
                 window._show_page(page)
                 app.processEvents()
                 window.grab().save(str(Path(screenshots) / f"{page}.png"))
