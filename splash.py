@@ -9,13 +9,13 @@ from PyQt6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 import paths
 
-END_BG = "#0a0a0a"
-END_PANEL = "#161616"
-END_PORTAL = "#b30000"
-END_CHORUS = "#00d4aa"
-END_TEXT = "#d6d6d6"
-END_MUTED = "#7a7a7a"
-END_BORDER = "#2a2a2a"
+END_BG = "#05060a"
+END_PANEL = "#0b0e17"
+END_PORTAL = "#00f0ff"
+END_CHORUS = "#39ff14"
+END_TEXT = "#e6f7ff"
+END_MUTED = "#6f87a8"
+END_BORDER = "#1d3354"
 
 
 class SplashPanel(QFrame):
@@ -26,7 +26,7 @@ class SplashPanel(QFrame):
         self._background = background
         self.setStyleSheet(
             f"QFrame {{ background-color: transparent; border: 1px solid {END_BORDER};"
-            f" border-radius: 10px; }}"
+            f" }}"
         )
 
     def paintEvent(self, event) -> None:
@@ -76,9 +76,9 @@ class SplashScreen(QWidget):
         logo.setFixedSize(72, 72)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet(
-            f"QLabel {{ color: #ff2a2a; font-size: 40px; font-weight: 900;"
-            f" background: #1a0000;"
-            f" border: 2px solid {END_PORTAL}; border-radius: 2px;"
+            f"QLabel {{ color: #8afbff; font-size: 40px; font-weight: 900;"
+            f" background: #06222a;"
+            f" border: 2px solid {END_PORTAL};"
             f" font-family: 'Oswald', 'Arial Narrow'; }}"
         )
         p_layout.addWidget(logo, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -109,8 +109,8 @@ class SplashScreen(QWidget):
         self.bar.setRange(0, 0)
         self.bar.setStyleSheet(
             f"QProgressBar {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER};"
-            f" border-radius: 3px; height: 6px; }}"
-            f"QProgressBar::chunk {{ background: {END_PORTAL}; border-radius: 3px; }}"
+            f" height: 6px; }}"
+            f"QProgressBar::chunk {{ background: {END_PORTAL}; }}"
         )
         p_layout.addWidget(self.bar)
 

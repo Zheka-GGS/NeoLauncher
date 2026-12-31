@@ -54,7 +54,19 @@ jobs:
 
       - name: Run unit tests
         shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          NEO_SCREENSHOTS: screenshots
         run: python -m unittest discover -s tests -v
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Verify bundled resources
         shell: pwsh

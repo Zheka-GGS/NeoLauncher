@@ -8,10 +8,7 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -21,20 +18,7 @@ logger = logging.getLogger("launcher_core")
 ProgressCallback = Callable[[str, int, int], None]
 LogCallback = Callable[[str], None]
 
-_ASYNC_EXECUTOR = ThreadPoolExecutor(
-    max_workers=min(4, max(2, os.cpu_count() or 2)),
-    thread_name_prefix="neo-core",
-)
 _INSTALL_LOCK = threading.RLock()
-
-
-@dataclass(frozen=True)
-class LaunchPlan:
-    command: tuple[str, ...]
-    working_directory: str
-    java: str
-    profile_id: str
-    minecraft_version: str
 
 
 def _library():
@@ -337,6 +321,8 @@ def recommended_java_version(minecraft_version: str) -> str:
     if not match:
         return "21"
     major, minor = int(match.group(1)), int(match.group(2))
+    if major >= 26:
+        return "25"
     if major == 1 and minor >= 20:
         patch = int(match.group(3) or 0)
         if minor > 20 or patch >= 5:
@@ -345,6 +331,50 @@ def recommended_java_version(minecraft_version: str) -> str:
     if major == 1 and minor >= 17:
         return "17"
     return "8"
+
+
+def _java_component(root: Path, version: str) -> str:
+    """Mojang runtime name required by a version, following inheritsFrom."""
+    current = version
+    for _ in range(8):
+        try:
+            data = json.loads((root / "versions" / current / f"{current}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        component = (data.get("javaVersion") or {}).get("component")
+        if component:
+            return str(component)
+        current = str(data.get("inheritsFrom") or "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", current):
+            break
+    return ""
+
+
+def resolve_java(
+    game_dir: str | Path,
+    version: str,
+    instance_java: str = "",
+    fallback_java: str = "",
+    progress: ProgressCallback | None = None,
+) -> str:
+    """Instance override, else the Mojang runtime for this version, else fallback/system Java."""
+    if instance_java:
+        return java_executable(instance_java)
+    root = _managed_root(game_dir)
+    component = _java_component(root, version)
+    runtime = getattr(_library(), "runtime", None) if component else None
+    if runtime is not None:
+        try:
+            path = runtime.get_executable_path(component, str(root))
+            if not path:
+                with _INSTALL_LOCK:
+                    runtime.install_jvm_runtime(component, str(root), callback=_callbacks(progress))
+                path = runtime.get_executable_path(component, str(root))
+            if path:
+                return str(path)
+        except Exception:
+            logger.exception("Could not get Mojang runtime %s, falling back", component)
+    return java_executable(fallback_java)
 
 
 def verify_profile(game_dir: str | Path, version: str) -> tuple[bool, str]:
@@ -381,7 +411,7 @@ def build_command(
     game_dir: str | Path,
     username: str,
     ram_gb: int,
-    log_callback: Callable[[str], None] | None = None,
+    log_callback: LogCallback | None = None,
     instance_id: str = "",
     java_path: str = "",
     width: int = 0,
@@ -438,136 +468,9 @@ def build_command(
         raise RuntimeError("minecraft-launcher-lib returned an empty launch command.")
     result = [str(part) for part in command]
     if java_path:
-        result[0] = java_executable(java_path)
+        result[0] = options["executablePath"]
     if width_value and height_value:
         result += ["--width", str(width_value), "--height", str(height_value)]
     return result
 
 
-def build_launch_plan(
-    version: str,
-    game_dir: str | Path,
-    username: str,
-    ram_gb: int,
-    instance_id: str = "",
-    java_path: str = "",
-    width: int = 0,
-    height: int = 0,
-    jvm_args: str = "",
-) -> LaunchPlan:
-    root = _managed_root(game_dir)
-    command = build_command(
-        version,
-        root,
-        username,
-        ram_gb,
-        instance_id=instance_id,
-        java_path=java_path,
-        width=width,
-        height=height,
-        jvm_args=jvm_args,
-    )
-    instance_dir = profile_directory(root, instance_id or version)
-    instance_dir.mkdir(parents=True, exist_ok=True)
-    return LaunchPlan(
-        command=tuple(command),
-        working_directory=str(instance_dir),
-        java=java_executable(java_path),
-        profile_id=instance_id or version,
-        minecraft_version=version,
-    )
-
-
-def launch_game(
-    version: str,
-    game_dir: str | Path,
-    username: str,
-    ram_gb: int,
-    log: Callable[[str], None],
-    instance_id: str | None = None,
-    java_path: str | Path | None = None,
-    width: int = 0,
-    height: int = 0,
-    jvm_args: str = "",
-) -> int:
-    logger.info("Launching game: version=%s username=%s ram=%s instance_id=%s java=%s",
-                version, username, ram_gb, instance_id, java_path)
-    command = build_command(
-        version, game_dir, username, ram_gb, log,
-        instance_id or "", java_path or "", width, height, jvm_args,
-    )
-    instance_dir = profile_directory(game_dir, instance_id or version)
-    if not callable(log):
-        log = lambda _line: None
-    log(f"Launching profile {version} for {username}...")
-    process = subprocess.Popen(
-        command,
-        cwd=str(instance_dir),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-    )
-    if process.stdout is not None:
-        try:
-            for line in process.stdout:
-                message = line.rstrip()
-                if message:
-                    try:
-                        log(message)
-                    except Exception:
-                        logger.exception("Minecraft log callback raised an exception.")
-        finally:
-            process.stdout.close()
-    return process.wait()
-
-
-def async_available_versions(version_type: str = "release") -> Future:
-    return _ASYNC_EXECUTOR.submit(available_versions, version_type)
-
-
-def async_install_profile(
-    game_version: str,
-    loader: str,
-    game_dir: str | Path,
-    progress: ProgressCallback | None = None,
-    loader_version: str | None = None,
-) -> Future:
-    return _ASYNC_EXECUTOR.submit(
-        install_profile,
-        game_version,
-        loader,
-        game_dir,
-        progress,
-        loader_version,
-    )
-
-
-def async_launch_game(
-    version: str,
-    game_dir: str | Path,
-    username: str,
-    ram_gb: int,
-    log: LogCallback | None = None,
-    instance_id: str | None = None,
-    java_path: str | Path | None = None,
-    width: int = 0,
-    height: int = 0,
-    jvm_args: str = "",
-) -> Future:
-    return _ASYNC_EXECUTOR.submit(
-        launch_game,
-        version,
-        game_dir,
-        username,
-        ram_gb,
-        log or (lambda _line: None),
-        instance_id,
-        java_path,
-        width,
-        height,
-        jvm_args,
-    )
