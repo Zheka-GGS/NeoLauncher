@@ -158,6 +158,7 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
     if expanded > MAX_EXPANDED_BYTES:
         raise ValueError("Unpacked archive exceeds 3 GB limit.")
     seen: set[str] = set()
+    directories: set[str] = set()
     copied = 0
     members.sort(key=lambda item: 1 if item.filename.replace("\\", "/").startswith("client-overrides/") else 0)
     for member in members:
@@ -171,14 +172,23 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
         if not output_relative.parts:
             continue
         target = _inside(staging, output_relative)
+        output_key = output_relative.as_posix().casefold()
         if member.is_dir():
+            if output_key in seen:
+                raise ValueError(f"Modpack contains a conflicting file/path: {member.filename}")
+            directories.add(output_key)
             target.mkdir(parents=True, exist_ok=True)
             continue
         mode = member.external_attr >> 16
         file_type = stat.S_IFMT(mode)
         if stat.S_ISLNK(mode) or file_type not in {0, stat.S_IFREG}:
             raise ValueError(f"Modpack contains a symlink or special file: {member.filename}")
-        key = f"{relative.parts[0]}:{output_relative.as_posix().casefold()}"
+        if output_key in directories or any(
+            output_key.startswith(directory + "/") or directory.startswith(output_key + "/")
+            for directory in directories
+        ):
+            raise ValueError(f"Modpack contains a file/directory conflict: {member.filename}")
+        key = output_key
         if key in seen:
             raise ValueError(f"Modpack contains a duplicate path: {member.filename}")
         seen.add(key)
@@ -302,7 +312,8 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
                 version_id,
             )
             registered = True
-        except Exception:
+        except Exception as exc:
+            logger.error("Modpack installation failed and staging cleanup will run: %s", exc)
             for candidate in (staging, profile_dir):
                 if not registered and candidate.exists():
                     try:
@@ -310,8 +321,8 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
                             instance_manager.discard_unregistered_instance(root, profile_id)
                         else:
                             instance_manager._remove_owned_directory(root, candidate, profile_dir.parent)
-                    except (OSError, RuntimeError, ValueError):
-                        pass
+                    except (OSError, RuntimeError, ValueError) as cleanup_exc:
+                        logger.error("Failed to clean modpack candidate %s: %s", candidate, cleanup_exc)
             raise
     return {
         "id": profile_id,

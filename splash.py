@@ -9,13 +9,13 @@ from PyQt6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 import paths
 
-END_BG = "#0b0b12"
-END_PANEL = "#12121c"
-END_PORTAL = "#00d4aa"
-END_CHORUS = "#009e7c"
-END_TEXT = "#e9e9f2"
-END_MUTED = "#8a8a9d"
-END_BORDER = "#24243a"
+END_BG = "#0a0a0a"
+END_PANEL = "#161616"
+END_PORTAL = "#b30000"
+END_CHORUS = "#00d4aa"
+END_TEXT = "#d6d6d6"
+END_MUTED = "#7a7a7a"
+END_BORDER = "#2a2a2a"
 
 
 class SplashPanel(QFrame):
@@ -76,9 +76,10 @@ class SplashScreen(QWidget):
         logo.setFixedSize(72, 72)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet(
-            f"QLabel {{ color: #0d0d16; font-size: 40px; font-weight: 900;"
-            f" background: {END_PORTAL};"
-            f" border-radius: 10px; }}"
+            f"QLabel {{ color: #ff2a2a; font-size: 40px; font-weight: 900;"
+            f" background: #1a0000;"
+            f" border: 2px solid {END_PORTAL}; border-radius: 2px;"
+            f" font-family: 'Oswald', 'Arial Narrow'; }}"
         )
         p_layout.addWidget(logo, alignment=Qt.AlignmentFlag.AlignCenter)
         p_layout.addSpacing(8)

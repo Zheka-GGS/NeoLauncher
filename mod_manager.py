@@ -70,6 +70,9 @@ def download_file(
     _validate_https_url(url)
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
+    junction_check = getattr(target, "is_junction", None)
+    if target.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Refusing to overwrite a symbolic link.")
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
     expected_hashes = {str(name).lower(): value for name, value in (expected_hashes or {}).items()}
     digests = {
@@ -283,7 +286,30 @@ def install_curseforge_mod(mod_id: str, game_version: str, loader: str,
     files = response.json().get("data", [])
     if not files:
         raise RuntimeError("CurseForge has no file for this mod and version.")
-    file_info = files[0]
+    loader_names = {"Fabric": "Fabric", "Forge": "Forge", "Quilt": "Quilt", "NeoForge": "NeoForge"}
+    loader_name = loader_names.get(loader)
+    if loader_name is None:
+        raise ValueError("Choose a supported mod loader.")
+    file_info = next(
+        (
+            item for item in files
+            if isinstance(item, dict)
+            and game_version in item.get("gameVersions", [])
+            and loader_name in item.get("gameVersions", [])
+        ),
+        None,
+    )
+    if file_info is None:
+        file_info = next(
+            (
+                item for item in files
+                if isinstance(item, dict)
+                and game_version in item.get("gameVersions", [])
+            ),
+            None,
+        )
+    if file_info is None:
+        raise RuntimeError(f"CurseForge has no file for Minecraft {game_version} and {loader}.")
     download_url = file_info.get("downloadUrl")
     if not download_url:
         raise RuntimeError("CurseForge did not provide a download URL.")

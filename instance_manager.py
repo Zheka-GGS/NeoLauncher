@@ -61,6 +61,9 @@ def _read_registry(game_dir: str | Path) -> list[dict]:
 
 def _write_registry(game_dir: str | Path, records: list[dict]) -> None:
     target = registry_path(game_dir)
+    junction_check = getattr(target, "is_junction", None)
+    if target.is_symlink() or (callable(junction_check) and junction_check()):
+        raise RuntimeError("NeoLauncher instance registry cannot be a symlink.")
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -100,6 +103,8 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
         })
     for record in registry:
         instance_id = record["id"]
+        if record.get("kind") != "modpack" and not record.get("project_id"):
+            continue
         version = record.get("version", "")
         if not isinstance(version, str) or not version:
             continue
@@ -141,6 +146,7 @@ def register_pack(
         "version": version,
         "game_version": game_version,
         "loader": loader,
+        "kind": "modpack",
         "project_id": project_id,
         "pack_version": pack_version,
     }
@@ -227,7 +233,11 @@ def remove_profile(game_dir: str | Path, profile_id: str) -> int:
         raise ValueError("Profile is no longer installed or does not belong to NeoLauncher.")
     profile = matches[0]
     records = _read_registry(root)
-    if profile["kind"] == "version" and any(record.get("version") == profile["version"] for record in records):
+    modpack_records = [
+        record for record in records
+        if record.get("kind") == "modpack" or record.get("project_id")
+    ]
+    if profile["kind"] == "version" and any(record.get("version") == profile["version"] for record in modpack_records):
         raise ValueError("This version is needed by an installed modpack. First delete the modpack using it.")
     if profile["kind"] == "version":
         dependents = [

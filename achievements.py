@@ -85,20 +85,40 @@ class AchievementEngine:
 
     def track(self, key: str, amount: int = 1) -> list[dict]:
         stats = self.config["stats"]
-        stats[key] = int(stats.get(key, 0)) + int(amount)
+        if key not in DEFAULT_STATS:
+            raise KeyError(f"Unknown achievement statistic: {key}")
+        try:
+            current = int(stats.get(key, 0))
+            increment = int(amount)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid achievement statistic value: {key}") from exc
+        if increment < 0:
+            raise ValueError("Achievement statistic increments cannot be negative.")
+        stats[key] = current + increment
         self._persist()
         return self.evaluate()
 
     def set_max(self, key: str, value: int) -> list[dict]:
         stats = self.config["stats"]
-        if int(value) > int(stats.get(key, 0)):
-            stats[key] = int(value)
+        if key not in DEFAULT_STATS:
+            raise KeyError(f"Unknown achievement statistic: {key}")
+        try:
+            maximum = int(value)
+            current = int(stats.get(key, 0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid achievement statistic value: {key}") from exc
+        if maximum < 0:
+            raise ValueError("Achievement statistic values cannot be negative.")
+        if maximum > current:
+            stats[key] = maximum
             self._persist()
             return self.evaluate()
         return []
 
     def track_distinct(self, key: str, seen_key: str, value: str) -> list[dict]:
         stats = self.config["stats"]
+        if key not in DEFAULT_STATS:
+            raise KeyError(f"Unknown achievement statistic: {key}")
         seen = stats.setdefault(seen_key, [])
         if not isinstance(seen, list):
             seen = []
@@ -117,6 +137,9 @@ class AchievementEngine:
             self._last_day = today
             stats["_last_day"] = today
             days = stats.setdefault("days_active_dates", [])
+            if not isinstance(days, list):
+                days = []
+                stats["days_active_dates"] = days
             if today not in days:
                 days.append(today)
             stats["days_active"] = len(days)
@@ -133,7 +156,10 @@ class AchievementEngine:
 
     def progress(self, ach: dict) -> tuple[int, int, bool, str]:
         stats = self.config["stats"]
-        current = int(stats.get(ach["stat"], 0))
+        try:
+            current = int(stats.get(ach["stat"], 0))
+        except (TypeError, ValueError):
+            current = 0
         target = int(ach["target"])
         unlocked = ach["id"] in self.unlocked_ids()
         date = ""
@@ -151,7 +177,11 @@ class AchievementEngine:
         for ach in ACHIEVEMENTS:
             if ach["id"] in unlocked:
                 continue
-            if int(stats.get(ach["stat"], 0)) >= int(ach["target"]):
+            try:
+                current = int(stats.get(ach["stat"], 0))
+            except (TypeError, ValueError):
+                current = 0
+            if current >= int(ach["target"]):
                 record = {
                     "id": ach["id"],
                     "title": ach["title"],

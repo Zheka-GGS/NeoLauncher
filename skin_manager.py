@@ -18,6 +18,12 @@ logger = logging.getLogger("skin_manager")
 
 
 def validate_skin(source: str | Path) -> tuple[int, int]:
+    source_path = Path(source).expanduser()
+    junction_check = getattr(source_path, "is_junction", None)
+    if source_path.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Skin file must not be a symbolic link.")
+    if not source_path.is_file():
+        raise ValueError("Skin file does not exist.")
     try:
         with Image.open(source) as image:
             if image.format != "PNG":
@@ -116,8 +122,11 @@ def configure_skin(
         if not mod_filename.lower().endswith(".jar"):
             raise RuntimeError("Modrinth returned a CustomSkinLoader file that is not a JAR mod.")
         mod_path = mods_dir / mod_filename
-        if mod_path.exists() and (mod_path.is_symlink() or not hashes_match(mod_path, mod_file.get("hashes", {}))):
-            raise RuntimeError("Existing CustomSkinLoader file is corrupted or is a symlink. Delete it manually and retry.")
+        mod_path_junction = getattr(mod_path, "is_junction", None)
+        if mod_path.is_symlink() or (callable(mod_path_junction) and mod_path_junction()):
+            raise RuntimeError("Existing CustomSkinLoader file is a symlink.")
+        if mod_path.exists() and not hashes_match(mod_path, mod_file.get("hashes", {})):
+            mod_path.unlink()
         if not mod_path.exists():
             download_file(mod_file["url"], mod_path, mod_file.get("hashes"))
     except requests.RequestException as exc:

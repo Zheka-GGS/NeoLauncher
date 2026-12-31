@@ -9,6 +9,7 @@ import logging
 import re
 import time
 import uuid
+import zipfile
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -68,23 +69,23 @@ USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 LOADERS = ("Vanilla", "Fabric", "Forge", "NeoForge", "Quilt")
 MOD_LOADERS = ("Fabric", "Forge", "NeoForge", "Quilt")
 
-END_BG = "#0b0b12"
-END_PANEL = "#12121c"
-END_PANEL_RAISED = "#1b1b29"
-END_BORDER = "#24243a"
-END_TEXT = "#e9e9f2"
-END_MUTED = "#8a8a9d"
-END_PORTAL = "#00d4aa"
-END_PORTAL_GLOW = "#3df0c8"
-END_STONE = "#c9c9d4"
-END_STONE_DIM = "#9a9aa6"
-END_CHORUS = "#009e7c"
-END_DANGER = "#ff6b6b"
-END_DANGER_BG = "#2a1a1a"
-END_DANGER_BG_HOVER = "#3d2626"
-END_CONSOLE_BG = "#07070c"
-END_DISABLED_BG = "#1b1b29"
-END_DISABLED_FG = "#5a5a6e"
+END_BG = "#0a0a0a"
+END_PANEL = "#161616"
+END_PANEL_RAISED = "#111111"
+END_BORDER = "#2a2a2a"
+END_TEXT = "#d6d6d6"
+END_MUTED = "#7a7a7a"
+END_PORTAL = "#b30000"
+END_PORTAL_GLOW = "#ff2a2a"
+END_STONE = "#ffb000"
+END_STONE_DIM = "#d89400"
+END_CHORUS = "#00d4aa"
+END_DANGER = "#ff2a2a"
+END_DANGER_BG = "#240000"
+END_DANGER_BG_HOVER = "#3d0000"
+END_CONSOLE_BG = "#050505"
+END_DISABLED_BG = "#111111"
+END_DISABLED_FG = "#606060"
 GITHUB_REPO = "Zheka-GGS/NeoLauncher"
 GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}"
 CURRENT_VERSION = "2.0.0"
@@ -242,7 +243,7 @@ class EndPanel(QFrame):
             f"""
             QFrame {{
                 background-color: {bg};
-                border-radius: 8px;
+                border-radius: 2px;
             }}
             """
         )
@@ -293,6 +294,8 @@ class IconLabel(QLabel):
 
 
 class MinecraftLauncherApp(QMainWindow):
+    signals_log = pyqtSignal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("NeoLauncher — Minecraft Launcher")
@@ -388,6 +391,7 @@ class MinecraftLauncherApp(QMainWindow):
         QTimer.singleShot(600, self.audio.start_background)
 
         # Wire progress callback from worker threads to UI
+        self.signals_log.connect(self._log)
         self.signals_progress.connect(self._on_progress)
         self.signals_versions.connect(self._apply_versions)
         self.signals_icon.connect(self._apply_icon)
@@ -414,21 +418,26 @@ class MinecraftLauncherApp(QMainWindow):
         return pixmap
 
     def _set_background(self, primary: str, secondary: str) -> None:
-        """Apply End-dimension background images to the main window."""
-        # ── Primary background: Ender_Wilds (full window cover) ─────
+        """Clean red-black neon surface with a restrained scanline texture."""
         self._bg_primary = QLabel(self)
         self._bg_primary.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._bg_primary.setScaledContents(True)
-        self._bg_primary.setStyleSheet("QLabel { background: transparent; border: none; }")
+        self._bg_primary.setScaledContents(False)
+        self._bg_primary.setStyleSheet(
+            f"QLabel {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+            f" stop:0 #080808, stop:0.52 #0a0a0a, stop:1 #140000); border: none; }}"
+        )
         self._bg_primary.lower()
         self._bg_primary.show()
         self._scale_primary_bg()
 
-        # ── Secondary overlay: Nether_Wastes (bottom-right corner) ──
+        # Minimal accent instead of a busy image overlay.
         self._bg_secondary = QLabel(self)
         self._bg_secondary.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._bg_secondary.setScaledContents(False)
-        self._bg_secondary.setStyleSheet("QLabel { background: transparent; border: none; }")
+        self._bg_secondary.setFixedSize(220, 2)
+        self._bg_secondary.setStyleSheet(
+            f"QLabel {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            f" stop:0 {END_PORTAL}, stop:0.75 {END_STONE}, stop:1 transparent); border: none; }}"
+        )
         self._bg_secondary.lower()
         self._bg_secondary.show()
         self._position_secondary_bg()
@@ -439,45 +448,16 @@ class MinecraftLauncherApp(QMainWindow):
         if getattr(self, "_bg_last_size", None) == self.size():
             return
         self._bg_last_size = self.size()
-        if not hasattr(self, "_bg_primary_src") or self._bg_primary_src is None:
-            self._bg_primary_src = QPixmap(str(self._icon_dir / "Ender_Wilds.png"))
-        pixmap = self._bg_primary_src
-        if pixmap.isNull():
-            return
         self._bg_primary.resize(self.size())
-        self._bg_primary.setPixmap(
-            pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.FastTransformation,
-            )
-        )
 
     def _position_secondary_bg(self) -> None:
         if not hasattr(self, "_bg_secondary"):
             return
         if getattr(self, "_bg_last_size", None) != self.size():
             return
-        if not hasattr(self, "_bg_secondary_src") or self._bg_secondary_src is None:
-            self._bg_secondary_src = QPixmap(str(self._icon_dir / "Nether_Wastes.png"))
-        sec_pixmap = self._bg_secondary_src
-        if sec_pixmap.isNull():
-            return
-        target_w = int(self.width() * 0.30)
-        target_h = int(target_w * sec_pixmap.height() / max(sec_pixmap.width(), 1))
-        if target_h > int(self.height() * 0.40):
-            target_h = int(self.height() * 0.40)
-            target_w = int(target_h * sec_pixmap.width() / max(sec_pixmap.height(), 1))
-        scaled = sec_pixmap.scaled(
-            target_w, target_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.FastTransformation,
-        )
-        self._bg_secondary.resize(scaled.size())
-        self._bg_secondary.setPixmap(scaled)
         margin = 30
-        x = max(0, self.width() - scaled.width() - margin)
-        y = max(0, self.height() - scaled.height() - margin)
+        x = max(0, self.width() - self._bg_secondary.width() - margin)
+        y = max(0, self.height() - margin)
         self._bg_secondary.move(x, y)
 
     def resizeEvent(self, event) -> None:
@@ -549,6 +529,9 @@ class MinecraftLauncherApp(QMainWindow):
             self.config_data["loader"] = "Fabric"
         if self.config_data.get("skin_model") not in {"Classic", "Slim"}:
             self.config_data["skin_model"] = "Classic"
+        java_path = str(self.config_data.get("java_path", "")).strip()
+        if java_path and Path(java_path).suffix.lower() in {".msi", ".zip"}:
+            self.config_data["java_path"] = ""
 
     def _load_progress_icon(self, name: str, size: int = 48) -> QPixmap:
         """Load a progress/achievement icon from the icons/progress icon folder."""
@@ -610,13 +593,13 @@ class MinecraftLauncherApp(QMainWindow):
 
         # ── Left sidebar (website-style navigation) ────────────────
         self.sidebar = QFrame()
-        self.sidebar.setFixedWidth(232)
+        self.sidebar.setFixedWidth(220)
         self.sidebar.setStyleSheet(
-            f"QFrame {{ background-color: rgba(18, 18, 28, 0.92); border-right: 1px solid {END_BORDER}; }}"
+            f"QFrame {{ background-color: #080808; border-right: 1px solid {END_BORDER}; }}"
         )
         side_layout = QVBoxLayout(self.sidebar)
-        side_layout.setContentsMargins(16, 22, 16, 18)
-        side_layout.setSpacing(8)
+        side_layout.setContentsMargins(12, 18, 12, 14)
+        side_layout.setSpacing(6)
 
         logo_row = QFrame()
         logo_row.setStyleSheet("background: transparent;")
@@ -628,13 +611,15 @@ class MinecraftLauncherApp(QMainWindow):
         mark.setFixedSize(40, 40)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mark.setStyleSheet(
-            f"color: #0d0d16; background-color: {END_PORTAL}; "
-            f"border-radius: 8px; font-size: 22px; font-weight: 900;"
+            f"color: {END_PORTAL_GLOW}; background-color: #1a0000; "
+            f"border: 1px solid {END_PORTAL}; border-radius: 8px; "
+            f"font-family: 'Oswald', 'Arial Narrow'; font-size: 24px; font-weight: 900;"
         )
 
         lr_layout.addWidget(mark)
 
         brand_col = QFrame()
+        brand_col.show()
         brand_col.setStyleSheet("background: transparent;")
         bc_layout = QVBoxLayout(brand_col)
         bc_layout.setContentsMargins(0, 0, 0, 0)
@@ -652,6 +637,7 @@ class MinecraftLauncherApp(QMainWindow):
         side_layout.addSpacing(18)
 
         nav_title = EndLabel("MENU", kind="muted")
+        nav_title.show()
         nav_title.setStyleSheet("font-size: 9px; font-weight: 800; letter-spacing: 1.6px; background: transparent;")
         side_layout.addWidget(nav_title)
         side_layout.addSpacing(4)
@@ -668,7 +654,7 @@ class MinecraftLauncherApp(QMainWindow):
         # ── Account card at the bottom of the sidebar ──────────────
         self.sidebar_account = EndPanel(raised=False)
         acc_layout = QVBoxLayout(self.sidebar_account)
-        acc_layout.setContentsMargins(12, 10, 12, 10)
+        acc_layout.setContentsMargins(6, 6, 6, 6)
         acc_layout.setSpacing(4)
 
         acc_head_row = QFrame()
@@ -683,6 +669,7 @@ class MinecraftLauncherApp(QMainWindow):
         ah_layout.addWidget(self.sidebar_head)
 
         acc_name_col = QFrame()
+        acc_name_col.show()
         acc_name_col.setStyleSheet("background: transparent;")
         an_layout = QVBoxLayout(acc_name_col)
         an_layout.setContentsMargins(0, 0, 0, 0)
@@ -702,7 +689,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         # ── Main column ────────────────────────────────────────────
         main_col = QFrame()
-        main_col.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
+        main_col.setStyleSheet(f"background-color: {END_BG};")
         main_layout = QVBoxLayout(main_col)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
@@ -711,7 +698,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.header = QFrame()
         self.header.setFixedHeight(64)
         self.header.setStyleSheet(
-            f"QFrame {{ background-color: rgba(11, 11, 18, 0.90); border-bottom: 1px solid {END_BORDER}; }}"
+            f"QFrame {{ background-color: #000000; border-bottom: 2px solid {END_PORTAL}; }}"
         )
         hlayout = QHBoxLayout(self.header)
         hlayout.setContentsMargins(28, 0, 28, 0)
@@ -748,13 +735,13 @@ class MinecraftLauncherApp(QMainWindow):
         main_layout.addWidget(self.global_progress)
 
         self.view_container = QFrame()
-        self.view_container.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
+        self.view_container.setStyleSheet(f"background-color: {END_BG};")
         view_layout = QVBoxLayout(self.view_container)
         view_layout.setContentsMargins(0, 0, 0, 0)
         view_layout.setSpacing(0)
 
         self.page_stack = QStackedWidget()
-        self.page_stack.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
+        self.page_stack.setStyleSheet(f"background-color: {END_BG};")
         view_layout.addWidget(self.page_stack)
         main_layout.addWidget(self.view_container, stretch=1)
 
@@ -810,13 +797,13 @@ class MinecraftLauncherApp(QMainWindow):
         ]
         for key, title, icon_name in items:
             btn_widget = QFrame()
-            btn_widget.setFixedHeight(42)
+            btn_widget.setFixedHeight(44)
             btn_widget.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_widget.setProperty("navKey", key)
             btn_widget.mousePressEvent = lambda event, page=key: self._show_page(page)
             btn_widget.setStyleSheet(
                 "QFrame { background-color: transparent; border: none;"
-                " border-left: 3px solid transparent; border-radius: 8px; }"
+                " border-left: 3px solid transparent; border-radius: 2px; }"
             )
 
             b_layout = QHBoxLayout(btn_widget)
@@ -830,6 +817,7 @@ class MinecraftLauncherApp(QMainWindow):
             b_layout.addWidget(ico)
 
             lbl = EndLabel(title, kind="muted")
+            lbl.show()
             lbl.setStyleSheet("font-size: 13px; font-weight: bold; background: transparent;")
             b_layout.addWidget(lbl)
             b_layout.addStretch(1)
@@ -842,7 +830,7 @@ class MinecraftLauncherApp(QMainWindow):
         self.pages = {}
         for key in ("home", "profiles", "skin", "mods", "packs", "java", "updates", "achievements", "settings"):
             page = QWidget()
-            page.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
+            page.setStyleSheet(f"background-color: {END_BG};")
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(0, 0, 0, 0)
             page_layout.setSpacing(0)
@@ -863,7 +851,7 @@ class MinecraftLauncherApp(QMainWindow):
             )
 
             content = QWidget()
-            content.setStyleSheet("background-color: rgba(11, 11, 18, 0.84);")
+            content.setStyleSheet(f"background-color: {END_BG};")
             content_layout = QVBoxLayout(content)
             content_layout.setContentsMargins(36, 30, 36, 30)
             content_layout.setSpacing(0)
@@ -961,6 +949,10 @@ class MinecraftLauncherApp(QMainWindow):
     def _stat_card(self, parent_layout, number: str, label: str, desc: str) -> None:
         card = EndPanel(raised=True)
         card.setFixedWidth(200)
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; "
+            f"border-top: 2px solid {END_STONE}; border-radius: 2px; }}"
+        )
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(16, 14, 16, 14)
         c_layout.setSpacing(6)
@@ -1253,37 +1245,44 @@ class MinecraftLauncherApp(QMainWindow):
             QFrame {{
                 background-color: {END_PANEL_RAISED};
                 border: 1px solid {END_BORDER};
-                border-radius: 8px;
+                border-top: 3px solid {END_PORTAL};
+                border-radius: 2px;
             }}
             """
         )
-        hero.setFixedHeight(300)
+        hero.setFixedHeight(280)
         h_layout = QVBoxLayout(hero)
         h_layout.setContentsMargins(40, 30, 40, 30)
         h_layout.setSpacing(12)
 
         # Eyebrow
         eyebrow = EndLabel("NeoLauncher · Minecraft Launcher", kind="portal")
+        eyebrow.show()
         eyebrow.setStyleSheet(
-            "font-size: 11px; font-weight: bold; letter-spacing: 3px; background: transparent;"
+            f"font-family: 'Share Tech Mono', 'Courier New'; font-size: 10px; "
+            f"color: {END_STONE}; font-weight: bold; letter-spacing: 3px; background: transparent;"
         )
         h_layout.addWidget(eyebrow)
 
         # Headline
         headline = EndLabel("Your World. Your Rules.", kind="text")
         headline.setStyleSheet(
-            f"font-size: 40px; font-weight: 900; background: transparent; color: {END_TEXT};"
+            f"font-family: 'Oswald', 'Arial Narrow'; font-size: 38px; "
+            f"font-weight: 900; letter-spacing: 2px; background: transparent; color: #ffffff;"
         )
         headline.setWordWrap(True)
         h_layout.addWidget(headline)
 
         # Subheadline
         sub = EndLabel(
-            "Install versions, manage mods, and run modpacks in one clean, modern launcher. "
-            "No hassle, no complications.",
+            "MINECRAFT // INSTANCES // MODS // MODPACKS",
             kind="text",
         )
-        sub.setStyleSheet(f"font-size: 16px; background: transparent; color: {END_TEXT};")
+        sub.show()
+        sub.setStyleSheet(
+            f"font-family: 'Share Tech Mono', 'Courier New'; font-size: 12px; "
+            f"letter-spacing: 2px; background: transparent; color: {END_MUTED};"
+        )
         sub.setWordWrap(True)
         h_layout.addWidget(sub)
         h_layout.addSpacing(16)
@@ -1298,15 +1297,21 @@ class MinecraftLauncherApp(QMainWindow):
         self.home_profile_btn = EndButton("Select Instance", variant="secondary")
         self.home_profile_btn.setFixedHeight(56)
         self.home_profile_btn.setStyleSheet(
-            f"QPushButton {{ background-color: {END_PANEL_RAISED}; border: 1px solid {END_BORDER}; border-radius: 8px; "
-            f"color: {END_TEXT}; font-size: 15px; font-weight: bold; text-align: left; padding-left: 20px; }}"
-            f"QPushButton:hover {{ border-color: {END_PORTAL}; background-color: {END_PANEL}; }}"
+            f"QPushButton {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; border-radius: 2px; "
+            f"color: {END_TEXT}; font-size: 14px; font-weight: bold; text-align: left; padding-left: 18px; }}"
+            f"QPushButton:hover {{ border-color: {END_STONE}; background-color: {END_PANEL_RAISED}; }}"
         )
         self.home_profile_btn.clicked.connect(self._open_profile_menu)
         cta_layout.addWidget(self.home_profile_btn)
 
         self.play_button = EndButton("▶  PLAY", variant="primary")
         self.play_button.setFixedSize(260, 56)
+        self.play_button.setStyleSheet(
+            f"QPushButton {{ background-color: {END_PORTAL}; color: #ffffff; border: 1px solid {END_PORTAL_GLOW}; "
+            f"border-radius: 2px; font-family: 'Oswald', 'Arial Narrow'; font-size: 18px; "
+            f"letter-spacing: 3px; font-weight: 900; }}"
+            f"QPushButton:hover {{ background-color: {END_PORTAL_GLOW}; }}"
+        )
         self.play_button.clicked.connect(self._launch_game)
         cta_layout.addWidget(self.play_button)
 
@@ -1392,6 +1397,10 @@ class MinecraftLauncherApp(QMainWindow):
 
     def _feature_card(self, icon_name: str, title: str, desc: str, action) -> QFrame:
         card = EndPanel(raised=True)
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; "
+            f"border-top: 2px solid {END_PORTAL}; border-radius: 2px; }}"
+        )
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(20, 18, 20, 18)
         c_layout.setSpacing(12)
@@ -1407,7 +1416,8 @@ class MinecraftLauncherApp(QMainWindow):
         ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ico.setFixedSize(64, 64)
         ico.setStyleSheet(
-            f"QLabel {{ background-color: {END_PANEL_RAISED}; border-radius: 8px; border: none; }}"
+            f"QLabel {{ background-color: #1a0000; border-radius: 2px; "
+            f"border: 1px solid {END_BORDER}; }}"
         )
         top_layout.addStretch(1)
         top_layout.addWidget(ico, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1434,6 +1444,10 @@ class MinecraftLauncherApp(QMainWindow):
     def _quick_card(self, parent_layout, title: str, desc: str, icon_name: str, action) -> None:
         card = EndPanel(raised=True)
         card.setFixedWidth(200)
+        card.setStyleSheet(
+            f"QFrame {{ background-color: {END_PANEL}; border: 1px solid {END_BORDER}; "
+            f"border-left: 2px solid {END_STONE}; border-radius: 2px; }}"
+        )
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(16, 14, 16, 14)
         c_layout.setSpacing(10)
@@ -3315,7 +3329,7 @@ class MinecraftLauncherApp(QMainWindow):
                 if active:
                     widget.setStyleSheet(
                         f"QFrame {{ background-color: {END_PANEL_RAISED}; border: none;"
-                        f" border-left: 3px solid {END_PORTAL}; border-radius: 8px; }}"
+                        f" border-left: 3px solid {END_PORTAL}; border-radius: 2px; }}"
                     )
                     for child in widget.findChildren(EndLabel):
                         child.setStyleSheet(f"font-size: 13px; font-weight: 800; background: transparent; color: {END_TEXT};")
@@ -3378,6 +3392,7 @@ class MinecraftLauncherApp(QMainWindow):
             self.console_frame.setFixedHeight(0)
             self.console_toggle.setText("Show")
 
+    @pyqtSlot(str)
     def _log(self, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         self._log_lines.append(f"[{ts}] {message}")
@@ -3389,7 +3404,7 @@ class MinecraftLauncherApp(QMainWindow):
         border = END_PORTAL if good else "#6a2a2a"
         self.status_pill.setText(f"●  {text.upper()}")
         self.status_pill.setStyleSheet(
-            f"color: {color}; background-color: {END_PANEL_RAISED}; border-radius: 8px; "
+            f"color: {color}; background-color: {END_PANEL_RAISED}; border-radius: 6px; "
             f"padding: 6px 16px; font-size: 11px; font-weight: bold; border: 1px solid {border};"
         )
 
@@ -3799,6 +3814,7 @@ class MinecraftLauncherApp(QMainWindow):
                 "game_version": game_version,
                 "loader": loader,
                 "instance_key": profile_id,
+                "kind": "version",
             }
             records = instance_manager._read_registry(root)
             records.append(rec)
@@ -3851,7 +3867,7 @@ class MinecraftLauncherApp(QMainWindow):
             started = time.time()
             return_code = launcher_core.launch_game(
                 profile["version"], root, username, ram,
-                lambda line: self._log(line),
+                lambda line: self.signals_log.emit(line),
                 instance_id=profile["instance_key"], java_path=java_path,
                 width=width, height=height, jvm_args=jvm_args,
             )
@@ -3951,7 +3967,9 @@ class MinecraftLauncherApp(QMainWindow):
                         self.skin_3d_caption.setText(f"3D preview unavailable: {exc}")
         except (ValueError, OSError) as exc:
             self.skin_caption.setText(f"Skin unavailable: {exc}")
-            self.skin_caption.setStyleSheet("color: {END_DANGER}; font-size: 13px; font-weight: bold; background: transparent;")
+            self.skin_caption.setStyleSheet(
+                f"color: {END_DANGER}; font-size: 13px; font-weight: bold; background: transparent;"
+            )
 
     @staticmethod
     def _pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -4168,7 +4186,11 @@ class MinecraftLauncherApp(QMainWindow):
 
         del_btn = EndButton("Delete", variant="danger")
         del_btn.setFixedSize(80, 30)
-        del_btn.setStyleSheet("QPushButton { background-color: {END_DANGER_BG}; border-radius: 6px; font-size: 11px; } QPushButton:hover { background-color: {END_DANGER_BG_HOVER}; }")
+        del_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {END_DANGER_BG}; border-radius: 2px; "
+            f"font-size: 11px; }} "
+            f"QPushButton:hover {{ background-color: {END_DANGER_BG_HOVER}; }}"
+        )
         del_btn.clicked.connect(lambda _: self._change_mod(path, True))
         r_layout.addWidget(del_btn)
 
@@ -4462,7 +4484,7 @@ class MinecraftLauncherApp(QMainWindow):
 
         if profile.get("runtime_missing"):
             miss = EndLabel("Runtime not installed. Delete the instance or restore the version.", kind="danger")
-            miss.setStyleSheet("font-size: 10px; color: {END_DANGER}; background: transparent;")
+            miss.setStyleSheet(f"font-size: 10px; color: {END_DANGER}; background: transparent;")
             c_layout.addWidget(miss, 3, 0)
 
         actions = QFrame()
@@ -5151,7 +5173,7 @@ class MinecraftLauncherApp(QMainWindow):
         def operation():
             response = requests.get(
                 api_url,
-                params={"architecture": "x64", "image_type": "jdk", "os": "windows"},
+                params={"architecture": "x64", "image_type": "jdk", "os": "windows", "archive_type": "zip"},
                 headers={"User-Agent": "NeoLauncher/2.0"},
                 timeout=30,
             )
@@ -5167,17 +5189,32 @@ class MinecraftLauncherApp(QMainWindow):
                 
             java_dir = self._game_dir() / "java"
             java_dir.mkdir(parents=True, exist_ok=True)
-            msi_path = java_dir / f"openjdk-{version}-windows-x64.msi"
+            archive_path = java_dir / f"openjdk-{version}-windows-x64.zip"
 
             def java_progress(current: int, total: int) -> None:
                 self._progress_callback(f"Downloading Java {version}", current, total)
 
             mod_manager.download_file(
-                download_url, msi_path, max_bytes=512 * 1024 * 1024, progress=java_progress,
+                download_url, archive_path, max_bytes=512 * 1024 * 1024, progress=java_progress,
             )
-            self.config_data["java_path"] = str(msi_path)
+            extract_dir = java_dir / f"openjdk-{version}-windows-x64"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(archive_path) as archive:
+                extract_root = extract_dir.resolve()
+                for member in archive.infolist():
+                    member_path = (extract_root / member.filename).resolve()
+                    if extract_root not in member_path.parents:
+                        raise RuntimeError("Refusing to extract Java archive outside the managed directory")
+                archive.extractall(extract_dir)
+            archive_path.unlink(missing_ok=True)
+
+            java_candidates = list(extract_dir.rglob("bin/java.exe"))
+            if not java_candidates:
+                raise RuntimeError("Downloaded Java archive does not contain bin/java.exe")
+            java_executable = java_candidates[0]
+            self.config_data["java_path"] = str(java_executable)
             self._save_config()
-            return {"kind": "java_installed", "version": version, "path": str(msi_path)}
+            return {"kind": "java_installed", "version": version, "path": str(java_executable)}
 
         self._start_task(f"Downloading Java {version}", operation)
 

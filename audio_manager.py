@@ -32,8 +32,8 @@ class AudioManager:
         self._index = 0
         self._teleport: QMediaPlayer | None = None
         self._teleport_output: QAudioOutput | None = None
-        self._music_volume = music_volume
-        self._sfx_volume = sfx_volume
+        self._music_volume = min(1.0, max(0.0, float(music_volume)))
+        self._sfx_volume = min(1.0, max(0.0, float(sfx_volume)))
         self.music_enabled = True
         self.sfx_enabled = True
 
@@ -102,16 +102,16 @@ class AudioManager:
         try:
             if self._player is not None:
                 self._player.pause()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to pause background music: %s", exc)
 
     def resume_music(self) -> None:
         """Resume background music after the game closes."""
         try:
             if self._player is not None:
                 self._player.play()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to resume background music: %s", exc)
 
     def stop(self) -> None:
         try:
@@ -119,5 +119,5 @@ class AudioManager:
                 self._player.stop()
             if self._teleport is not None:
                 self._teleport.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to stop audio: %s", exc)

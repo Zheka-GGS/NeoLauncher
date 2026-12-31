@@ -16,6 +16,7 @@ from gui import (
     END_BORDER,
     END_TEXT,
     END_PORTAL,
+    END_PORTAL_GLOW,
     END_STONE,
     END_CHORUS,
     END_DANGER,
@@ -63,7 +64,7 @@ def main() -> None:
         splash.show()
         app.processEvents()
 
-        # Modern dark theme style sheet — End dimension / Tracker-inspired layout
+        # NeoLauncher industrial neon theme.
         window = NeoLauncherApp()
         window.show()
         logging.info("Main window shown")
@@ -71,7 +72,7 @@ def main() -> None:
             QMainWindow {{
                 background-color: {END_BG};
                 color: {END_TEXT};
-                font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+                font-family: 'Segoe UI', 'Arial Narrow', sans-serif;
                 border: none;
             }}
             QFrame {{ background: transparent; }}
@@ -79,13 +80,14 @@ def main() -> None:
                 background-color: {END_PANEL};
                 color: {END_TEXT};
                 border: 1px solid {END_BORDER};
-                border-radius: 8px;
-                padding: 6px 12px;
+                border-radius: 2px;
+                padding: 8px 14px;
                 font-weight: bold;
             }}
             QPushButton:hover {{
-                background-color: {END_PORTAL};
-                color: {END_TEXT};
+                background-color: {END_PORTAL_GLOW};
+                color: #ffffff;
+                border-color: {END_PORTAL_GLOW};
             }}
             QPushButton:pressed {{
                 background-color: {END_CHORUS};
@@ -93,17 +95,17 @@ def main() -> None:
             QLineEdit {{
                 background-color: {END_PANEL_RAISED};
                 border: 1px solid {END_BORDER};
-                border-radius: 8px;
-                padding: 6px 10px;
+                border-radius: 2px;
+                padding: 8px 12px;
                 color: {END_TEXT};
                 font-size: 14px;
             }}
             QLineEdit:focus {{
-                border: 2px solid {END_PORTAL};
+                border: 1px solid {END_CHORUS};
             }}
             QProgressBar {{
                 background-color: {END_PANEL_RAISED};
-                border-radius: 4px;
+                border-radius: 3px;
                 height: 4px;
             }}
             QProgressBar::chunk {{
@@ -111,12 +113,12 @@ def main() -> None:
                 border-radius: 2px;
             }}
             QScrollArea {{ border: none; background: transparent; }}
-            QScrollBar:vertical {{ background: {END_PANEL}; width: 12px; border-radius: 6px; }}
-            QScrollBar::handle:vertical {{ background: {END_PANEL_RAISED}; border-radius: 6px; min-height: 44px; }}
+            QScrollBar:vertical {{ background: {END_BG}; width: 10px; border-radius: 2px; }}
+            QScrollBar::handle:vertical {{ background: {END_BORDER}; border-radius: 2px; min-height: 44px; }}
             QScrollBar::handle:vertical:hover {{ background: {END_PORTAL}; }}
             QScrollBar:horizontal {{ background: {END_PANEL}; height: 12px; border-radius: 6px; }}
             QScrollBar::handle:horizontal {{ background: {END_PANEL_RAISED}; border-radius: 6px; min-width: 44px; }}
-            QScrollBar::handle:horizontal:hover {{ background: {END_PORTAL}; }}
+            QScrollBar::handle:horizontal:hover {{ background: {END_STONE}; }}
             QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
             QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
             QDialog {{ background-color: {END_BG}; }}

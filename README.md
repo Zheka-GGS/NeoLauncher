@@ -6,10 +6,11 @@ NeoLauncher is a Minecraft launcher with a modern dark interface inspired by pop
 
 ## Interface
 
-- **Website-style layout:** left sidebar with logo and menu (icons + labels, active item with accent bar), account card with skin at the bottom of the sidebar.
+- **Compact cyberpunk layout:** dark panels, cyan/magenta accents and an icon-only navigation rail.
+- **Neon compact layout:** cyan/magenta accents, icon-only rail navigation and reduced decorative labels.
 - Top header with breadcrumbs (NeoLauncher / current page), dynamic title and status pill.
 - Content in web containers with padding, card grids, hero section, quick actions.
-- Single dark theme (End edition) with a global QSS stylesheet: hover states, modern scrollbars, instant console toggle.
+- Single high-contrast dark theme with a global QSS stylesheet: hover states, modern scrollbars and instant console toggle.
 - Animated splash screen while the launcher boots.
 - Mod icons are cached in memory only (nothing is written to disk).
 
@@ -101,6 +102,13 @@ Pillow>=10.0
 ```
 
 ## Build a single EXE
+
+### PyInstaller build
+
+Run [build.bat](/C:/Users/Admin/Desktop/Programming/telegram/game/build.bat).
+
+The script creates a build virtual environment, installs dependencies and Nuitka,
+then produces `dist/NeoLauncher.exe`.
 
 All resources (icons, music) are bundled into one executable. Config, logs and cache
 are written next to the exe at runtime.

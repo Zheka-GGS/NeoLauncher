@@ -13,7 +13,10 @@ def is_frozen() -> bool:
 def app_dir() -> Path:
     """Read-only bundled resources directory (icons, music)."""
     if is_frozen():
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
 
@@ -22,3 +25,10 @@ def writable_dir() -> Path:
     if is_frozen():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
+
+def cache_dir() -> Path:
+    """Writable cache directory shared by downloads and catalog resources."""
+    result = writable_dir() / "cache" / "neolauncher"
+    result.mkdir(parents=True, exist_ok=True)
+    return result

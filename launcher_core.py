@@ -9,6 +9,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -16,6 +19,22 @@ from typing import Callable
 logger = logging.getLogger("launcher_core")
 
 ProgressCallback = Callable[[str, int, int], None]
+LogCallback = Callable[[str], None]
+
+_ASYNC_EXECUTOR = ThreadPoolExecutor(
+    max_workers=min(4, max(2, os.cpu_count() or 2)),
+    thread_name_prefix="neo-core",
+)
+_INSTALL_LOCK = threading.RLock()
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    command: tuple[str, ...]
+    working_directory: str
+    java: str
+    profile_id: str
+    minecraft_version: str
 
 
 def _library():
@@ -35,11 +54,23 @@ def default_game_directory() -> Path:
     return Path.home() / ".minecraft"
 
 
+def _managed_root(game_dir: str | Path) -> Path:
+    raw = str(game_dir).strip()
+    if not raw:
+        raise ValueError("Minecraft game directory is empty.")
+    root = Path(raw).expanduser().resolve()
+    junction_check = getattr(root, "is_junction", None)
+    if root.is_symlink() or (callable(junction_check) and junction_check()):
+        raise ValueError("Minecraft game directory cannot be a symbolic link.")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
 def profile_directory(game_dir: str | Path, profile_id: str) -> Path:
-    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", profile_id).strip("._")
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(profile_id)).strip("._")
     if not safe_id:
         raise ValueError("Invalid Minecraft profile identifier.")
-    root = Path(game_dir).expanduser().resolve()
+    root = _managed_root(game_dir)
     profiles_root = root / "profiles"
     junction_check = getattr(profiles_root, "is_junction", None)
     if profiles_root.is_symlink() or (callable(junction_check) and junction_check()):
@@ -157,7 +188,7 @@ def _validate_game_subdirectory(root: Path, name: str) -> Path:
     return directory
 
 
-def install_profile(
+def _install_profile_impl(
     game_version: str,
     loader: str,
     game_dir: str | Path,
@@ -221,6 +252,27 @@ def install_profile(
     raise ValueError(f"Unknown loader: {loader}")
 
 
+def install_profile(
+    game_version: str,
+    loader: str,
+    game_dir: str | Path,
+    progress: ProgressCallback | None = None,
+    loader_version: str | None = None,
+) -> str:
+    if not re.fullmatch(r"(?:\d+\.\d+(?:\.\d+)?(?:[-A-Za-z0-9_.]+)?|\d{2}w\d{2}[a-z])", str(game_version)):
+        raise ValueError("Invalid Minecraft version identifier.")
+    if loader not in {"Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"}:
+        raise ValueError(f"Unknown loader: {loader}")
+    with _INSTALL_LOCK:
+        return _install_profile_impl(
+            game_version,
+            loader,
+            game_dir,
+            progress,
+            loader_version,
+        )
+
+
 def offline_uuid(username: str) -> str:
     import hashlib
     import uuid
@@ -232,13 +284,96 @@ def offline_uuid(username: str) -> str:
 def java_executable(custom_path: str | Path | None = None) -> str:
     if custom_path:
         java = Path(custom_path).expanduser()
+        java = java.resolve()
+        if java.is_dir():
+            java = java / ("bin" if os.name == "nt" else "bin") / ("java.exe" if os.name == "nt" else "java")
+        junction_check = getattr(java, "is_junction", None)
+        if java.is_symlink() or (callable(junction_check) and junction_check()):
+            raise RuntimeError("Specified Java executable cannot be a symbolic link.")
         if not java.is_file():
             raise RuntimeError(f"Specified Java file not found: {java}")
-        return str(java.resolve())
+        return str(java)
     java = shutil.which("java")
     if not java:
         raise RuntimeError("Java not found. Install Java compatible with your Minecraft version and add it to PATH.")
     return java
+
+
+def java_candidates() -> list[str]:
+    candidates: list[Path] = []
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidates.append(Path(java_home).expanduser())
+
+    for directory_name in ("java", "jdk", "jre"):
+        candidates.append(Path(os.environ.get("ProgramFiles", "")) / "Microsoft" / directory_name)
+        candidates.append(Path(os.environ.get("ProgramFiles", "")) / "Eclipse Adoptium")
+        candidates.append(Path(os.environ.get("ProgramFiles", "")) / "Java")
+
+    system_java = shutil.which("java")
+    if system_java:
+        candidates.append(Path(system_java))
+
+    output: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate or str(candidate) == ".":
+            continue
+        executable = candidate
+        if executable.is_dir():
+            executable = executable / ("bin/java.exe" if os.name == "nt" else "bin/java")
+        try:
+            resolved = str(executable.expanduser().resolve())
+        except (OSError, RuntimeError):
+            continue
+        if resolved not in seen and executable.is_file():
+            seen.add(resolved)
+            output.append(resolved)
+    return output
+
+
+def recommended_java_version(minecraft_version: str) -> str:
+    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", str(minecraft_version).strip())
+    if not match:
+        return "21"
+    major, minor = int(match.group(1)), int(match.group(2))
+    if major == 1 and minor >= 20:
+        patch = int(match.group(3) or 0)
+        if minor > 20 or patch >= 5:
+            return "21"
+        return "17"
+    if major == 1 and minor >= 17:
+        return "17"
+    return "8"
+
+
+def verify_profile(game_dir: str | Path, version: str) -> tuple[bool, str]:
+    try:
+        root = _managed_root(game_dir)
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", str(version)):
+            return False, "Invalid Minecraft version identifier."
+        version_dir = _validate_game_subdirectory(root, "versions") / str(version)
+        junction_check = getattr(version_dir, "is_junction", None)
+        if version_dir.is_symlink() or (callable(junction_check) and junction_check()):
+            return False, "Version directory cannot be a symbolic link."
+        if not version_dir.is_dir():
+            return False, f"Minecraft {version} is not installed."
+        metadata = version_dir / f"{version}.json"
+        jar = version_dir / f"{version}.jar"
+        if not metadata.is_file():
+            return False, f"Missing metadata for Minecraft {version}."
+        if metadata.stat().st_size > 5 * 1024 * 1024:
+            return False, f"Metadata for Minecraft {version} is too large."
+        if not jar.is_file():
+            try:
+                metadata_data = json.loads(metadata.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                return False, f"Invalid metadata for Minecraft {version}: {exc}"
+            if not isinstance(metadata_data, dict) or not metadata_data.get("inheritsFrom"):
+                return False, f"Missing client JAR for Minecraft {version}."
+        return True, "Profile is ready."
+    except (OSError, RuntimeError, ValueError) as exc:
+        return False, str(exc)
 
 
 def build_command(
@@ -254,8 +389,9 @@ def build_command(
     jvm_args: str = "",
 ) -> list[str]:
     lib = _library()
-    root = Path(game_dir).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
+    root = _managed_root(game_dir)
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", str(version)):
+        raise ValueError("Invalid Minecraft version identifier.")
     instance_dir = profile_directory(root, instance_id or version)
     instance_dir.mkdir(parents=True, exist_ok=True)
     if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
@@ -280,6 +416,9 @@ def build_command(
             parsed_jvm_args = shlex.split(jvm_args, posix=True)
         except ValueError as exc:
             raise ValueError(f"Invalid JVM arguments: {exc}") from exc
+    ready, reason = verify_profile(root, version)
+    if not ready:
+        raise RuntimeError(reason)
     options = {
         "username": username,
         "uuid": offline_uuid(username),
@@ -305,6 +444,40 @@ def build_command(
     return result
 
 
+def build_launch_plan(
+    version: str,
+    game_dir: str | Path,
+    username: str,
+    ram_gb: int,
+    instance_id: str = "",
+    java_path: str = "",
+    width: int = 0,
+    height: int = 0,
+    jvm_args: str = "",
+) -> LaunchPlan:
+    root = _managed_root(game_dir)
+    command = build_command(
+        version,
+        root,
+        username,
+        ram_gb,
+        instance_id=instance_id,
+        java_path=java_path,
+        width=width,
+        height=height,
+        jvm_args=jvm_args,
+    )
+    instance_dir = profile_directory(root, instance_id or version)
+    instance_dir.mkdir(parents=True, exist_ok=True)
+    return LaunchPlan(
+        command=tuple(command),
+        working_directory=str(instance_dir),
+        java=java_executable(java_path),
+        profile_id=instance_id or version,
+        minecraft_version=version,
+    )
+
+
 def launch_game(
     version: str,
     game_dir: str | Path,
@@ -324,6 +497,8 @@ def launch_game(
         instance_id or "", java_path or "", width, height, jvm_args,
     )
     instance_dir = profile_directory(game_dir, instance_id or version)
+    if not callable(log):
+        log = lambda _line: None
     log(f"Launching profile {version} for {username}...")
     process = subprocess.Popen(
         command,
@@ -337,6 +512,62 @@ def launch_game(
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
     )
     if process.stdout is not None:
-        for line in process.stdout:
-            log(line.rstrip())
+        try:
+            for line in process.stdout:
+                message = line.rstrip()
+                if message:
+                    try:
+                        log(message)
+                    except Exception:
+                        logger.exception("Minecraft log callback raised an exception.")
+        finally:
+            process.stdout.close()
     return process.wait()
+
+
+def async_available_versions(version_type: str = "release") -> Future:
+    return _ASYNC_EXECUTOR.submit(available_versions, version_type)
+
+
+def async_install_profile(
+    game_version: str,
+    loader: str,
+    game_dir: str | Path,
+    progress: ProgressCallback | None = None,
+    loader_version: str | None = None,
+) -> Future:
+    return _ASYNC_EXECUTOR.submit(
+        install_profile,
+        game_version,
+        loader,
+        game_dir,
+        progress,
+        loader_version,
+    )
+
+
+def async_launch_game(
+    version: str,
+    game_dir: str | Path,
+    username: str,
+    ram_gb: int,
+    log: LogCallback | None = None,
+    instance_id: str | None = None,
+    java_path: str | Path | None = None,
+    width: int = 0,
+    height: int = 0,
+    jvm_args: str = "",
+) -> Future:
+    return _ASYNC_EXECUTOR.submit(
+        launch_game,
+        version,
+        game_dir,
+        username,
+        ram_gb,
+        log or (lambda _line: None),
+        instance_id,
+        java_path,
+        width,
+        height,
+        jvm_args,
+    )
