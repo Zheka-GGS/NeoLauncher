@@ -8,6 +8,7 @@ from PyQt6.QtCore import QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QFrame,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -192,3 +193,11 @@ class ProjectRow(QStyledItemDelegate):
         if selected:
             _corners(painter, rect, style.CYAN, 10)
         painter.restore()
+
+
+def left(widget) -> QHBoxLayout:
+    """Keep a button at its natural width inside a form row."""
+    row = QHBoxLayout()
+    row.addWidget(widget)
+    row.addStretch(1)
+    return row

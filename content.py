@@ -135,7 +135,8 @@ def delete(instance_dir: str | Path, item: Item) -> None:
 def remove_other_versions(instance_dir: str | Path, kind: str, project_id: str, keep: str) -> None:
     """Two versions of one mod crash the game, so drop the older files."""
     for item in list_items(instance_dir, kind):
-        if item.project_id == project_id and _base_name(item.path.name) != keep:
+        # also drops a disabled copy of the file that is being installed again
+        if item.project_id == project_id and item.path.name != keep:
             delete(instance_dir, item)
 
 

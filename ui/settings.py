@@ -29,7 +29,7 @@ import instance_manager
 import java_install
 import paths
 from ui import APP_VERSION, GITHUB_REPO
-from ui.widgets import button, confirm, human_size, label
+from ui.widgets import button, confirm, human_size, label, left
 
 
 class SettingsPage(QWidget):
@@ -67,6 +67,8 @@ class SettingsPage(QWidget):
         self.ram.setRange(2, 32)
         self.ram.setValue(config["ram_gb"])
         self.ram_label = label(f"{config['ram_gb']} GB", "mono")
+        self.ram_label.setMinimumWidth(52)
+        self.ram_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.ram.valueChanged.connect(lambda v: self.ram_label.setText(f"{v} GB"))
         ram.addWidget(self.ram, 1)
         ram.addWidget(self.ram_label)
@@ -77,6 +79,8 @@ class SettingsPage(QWidget):
                                     (self.win_h, 240, 4320, "window_height")):
             box.setRange(low, high)
             box.setValue(config[key])
+            box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            box.setFixedWidth(100)
             size.addWidget(box)
         size.addStretch(1)
         form.addRow("Game window", size)
@@ -87,7 +91,7 @@ class SettingsPage(QWidget):
         self.backup = QCheckBox("Back up worlds before launch (only when they changed)")
         self.backup.setChecked(bool(config.get("auto_backup_saves")))
         form.addRow("", self.backup)
-        form.addRow("", button("Save", self.save_game, "primary"))
+        form.addRow("", left(button("Save", self.save_game, "primary")))
         return page
 
     def pick_game_dir(self) -> None:
@@ -259,7 +263,7 @@ class SettingsPage(QWidget):
         if confirm(self, "Clean", "Delete logs, crash reports and SCREENSHOTS of all instances?"):
             root = self.window_.game_dir
             self.window_.run_task(
-                "Cleaning", lambda: instance_manager.clean_all_instance_temp(root), self._cleaned)
+                "Cleaning", lambda: instance_manager.clean_all_instance_temp(root), self._cleaned, "*")
 
     def _cleaned(self, freed: int) -> None:
         self.window_.log(f"Freed {human_size(freed)}.")
@@ -270,8 +274,8 @@ class SettingsPage(QWidget):
             self.window_.error("Stop running games first.")
             return
         if not confirm(self, "Uninstall NeoLauncher",
-                       "All NeoLauncher instances (mods, worlds), backups and the launcher will be deleted.\n"
-                       "The rest of your .minecraft folder is kept. Continue?"):
+                       "All NeoLauncher instances (mods, worlds), their backups and the launcher will be deleted.\n"
+                       "Other files in the game folder are kept. Continue?"):
             return
         root = self.window_.game_dir
 
@@ -290,7 +294,7 @@ class SettingsPage(QWidget):
                 except OSError:
                     pass
 
-        self.window_.run_task("Uninstalling", operation, done)
+        self.window_.run_task("Uninstalling", operation, done, "*")
 
     def refresh(self) -> None:
         current = self.tabs.tabText(self.tabs.currentIndex())

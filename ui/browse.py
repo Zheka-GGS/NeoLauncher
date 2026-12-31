@@ -397,4 +397,4 @@ class BrowsePage(QWidget):
                 window.track("mods_installed")
             window.content_changed(directory)
 
-        window.run_task(f"Installing {title}", operation, done)
+        window.run_task(f"Installing {title}", operation, done, profile["id"])

@@ -351,7 +351,7 @@ class LibraryPage(QWidget):
             self.window_.run_task(
                 "Duplicating instance",
                 lambda: instance_manager.duplicate_profile(root, profile, name),
-                lambda record: self.window_.reload(record["id"]))
+                lambda record: self.window_.reload(record["id"]), profile["id"])
 
     def export(self) -> None:
         profile = self.window_.profile()
@@ -362,7 +362,7 @@ class LibraryPage(QWidget):
             root = self.window_.game_dir
             self.window_.run_task(
                 "Exporting", lambda: instance_manager.export_profile(root, profile, target),
-                lambda count: self.window_.log(f"Exported {count} files to {target}"))
+                lambda count: self.window_.log(f"Exported {count} files to {target}"), profile["id"])
 
     def import_files(self) -> None:
         profile = self.window_.profile()
@@ -377,7 +377,8 @@ class LibraryPage(QWidget):
                 self.window_.content_changed(self.window_.profile_dir(profile))
 
             self.window_.run_task(
-                "Importing", lambda: instance_manager.import_profile(root, profile, source), done)
+                "Importing", lambda: instance_manager.import_profile(root, profile, source), done,
+                profile["id"])
 
     def reinstall(self) -> None:
         profile = self.window_.profile()
@@ -392,17 +393,21 @@ class LibraryPage(QWidget):
             if profile["kind"] == "modpack":
                 if not profile.get("project_id") or profile["project_id"].startswith("local-"):
                     raise RuntimeError("This pack was imported from a file. Delete it and import the file again.")
-                # Make sure the pack is still downloadable before deleting anything.
-                modpack_manager.list_pack_versions(profile["project_id"])
-                instance_manager.remove_profile(root, profile["id"])
-                return modpack_manager.install_modpack(
-                    profile["project_id"], root, window.report_progress, profile.get("pack_version", ""))["id"]
+                # The old instance comes back if the download fails.
+                with instance_manager.set_aside(root, profile):
+                    return modpack_manager.install_modpack(
+                        profile["project_id"], root, window.report_progress,
+                        profile.get("pack_version", ""))["id"]
             # Install first: a failed download must not destroy the instance.
-            launcher_core.install_profile(profile["game_version"], profile["loader"], root, window.report_progress)
+            build = launcher_core.loader_build(profile["version"], profile["game_version"], profile["loader"])
+            runtime = launcher_core.install_profile(
+                profile["game_version"], profile["loader"], root, window.report_progress, build)
             instance_manager.reset_instance(root, profile)
+            if profile["kind"] != "version" and runtime != profile["version"]:
+                instance_manager.update_settings(root, profile["id"], version=runtime)
             return profile["id"]
 
-        window.run_task("Reinstalling", operation, window.reload)
+        window.run_task("Reinstalling", operation, window.reload, profile["id"])
 
     def delete(self) -> None:
         profile = self.window_.profile()
@@ -414,4 +419,4 @@ class LibraryPage(QWidget):
         root = self.window_.game_dir
         self.window_.run_task(
             "Deleting instance", lambda: instance_manager.remove_profile(root, profile["id"]),
-            lambda _freed: self.window_.reload())
+            lambda _freed: self.window_.reload(), profile["id"])

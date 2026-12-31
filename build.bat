@@ -77,7 +77,6 @@ python -m PyInstaller ^
     --icon "icons\program_icon\sga_n.ico" ^
     --add-data "icons;icons" ^
     --add-data "music;music" ^
-    --hidden-import httpx ^
     --hidden-import minecraft_launcher_lib ^
     main.py
 

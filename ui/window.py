@@ -73,6 +73,7 @@ class MainWindow(QMainWindow):
         self.profiles: list[dict] = []
         self.selected_id = str(self.config.get("selected_profile", ""))
         self.busy_label = ""
+        self.busy_instance = ""  # instance the running task changes, "*" for all
         self.preparing: set[str] = set()
         self._running: dict[str, dict] = {}
         self._versions: dict[str, list[str]] = {}
@@ -243,6 +244,7 @@ class MainWindow(QMainWindow):
     def _show_progress(self, status: str, current: int, total: int) -> None:
         self.status(status)
         if total > 0:
+            self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(int(min(100, max(0, current * 100 / total))))
 
     def error(self, message: str) -> None:
@@ -252,17 +254,22 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "NeoLauncher", message)
 
     # ── tasks ─────────────────────────────────────────────────
-    def run_task(self, title: str, operation, done=None) -> bool:
-        """One file-changing task at a time; searches and games are not blocked."""
+    def run_task(self, title: str, operation, done=None, instance: str = "") -> bool:
+        """One file-changing task at a time; searches and other games are not blocked."""
         if self.busy_label:
             QMessageBox.information(self, "NeoLauncher", f"Wait for '{self.busy_label}' to finish.")
             return False
+        # Checked again here: a game may have started while a dialog was open.
+        if self.is_active(instance) or (instance == "*" and (self.preparing or self.games.running())):
+            QMessageBox.information(self, "NeoLauncher", "Stop the game first.")
+            return False
+        self.busy_instance = instance
         self.busy_label = title
         self.status(title)
         self.progress_bar.setRange(0, 0)
 
         def finish() -> None:
-            self.busy_label = ""
+            self.busy_label = self.busy_instance = ""
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(0)
             self.status("Ready")
@@ -300,9 +307,16 @@ class MainWindow(QMainWindow):
     def is_active(self, profile_id: str) -> bool:
         return profile_id in self.preparing or self.games.is_running(profile_id)
 
+    def is_busy(self, profile_id: str) -> bool:
+        return self.busy_instance in (profile_id, "*")
+
     def require_stopped(self, profile: dict) -> bool:
+        """True when nothing is running in or writing to this instance."""
         if self.is_active(profile["id"]):
             QMessageBox.information(self, "NeoLauncher", "Stop the game first.")
+            return False
+        if self.is_busy(profile["id"]):
+            QMessageBox.information(self, "NeoLauncher", f"Wait for '{self.busy_label}' to finish.")
             return False
         return True
 
@@ -313,6 +327,9 @@ class MainWindow(QMainWindow):
             self.log(f"Stopping {profile['name']}…")
             return
         if key in self.preparing:
+            return
+        if self.is_busy(key):
+            QMessageBox.information(self, "NeoLauncher", f"Wait for '{self.busy_label}' to finish.")
             return
         if profile.get("runtime_missing"):
             self.error("This instance's Minecraft version is not installed. Use Reinstall.")

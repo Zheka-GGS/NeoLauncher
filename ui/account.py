@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 import instance_manager
 import skin_manager
-from ui.widgets import button, label, panel, pil_to_pixmap
+from ui.widgets import button, label, left, panel, pil_to_pixmap
 
 USERNAME = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 
@@ -36,19 +36,20 @@ class AccountPage(QWidget):
         card = panel()
         form = QFormLayout(card)
         form.setContentsMargins(24, 24, 24, 24)
+        form.setVerticalSpacing(14)
         self.name = QLineEdit()
         self.name.setMaxLength(16)
         self.name.returnPressed.connect(self.save_name)
         form.addRow("Player name", self.name)
         form.addRow("", label("3–16 Latin letters, digits or _. Offline accounts work in "
                               "single-player and offline-mode servers.", "muted", True))
-        form.addRow("", button("Save name", self.save_name, "primary"))
+        form.addRow("", left(button("Save name", self.save_name, "primary")))
         self.model = QComboBox()
         self.model.addItems(["Classic", "Slim"])
         self.model.currentTextChanged.connect(lambda text: window.config.set(skin_model=text))
         form.addRow("Arm model", self.model)
-        form.addRow("Skin file", button("Choose PNG…", self.choose_skin))
-        form.addRow("", button("Apply to selected instance", self.apply_skin, "primary"))
+        form.addRow("Skin file", left(button("Choose PNG…", self.choose_skin)))
+        form.addRow("", left(button("Apply to selected instance", self.apply_skin, "primary")))
         self.caption = label("", "muted", True)
         form.addRow("", self.caption)
         row.addWidget(card, 1)
@@ -132,4 +133,4 @@ class AccountPage(QWidget):
             window.log(f"Skin applied to {profile['name']}.")
             window.content_changed(directory)
 
-        window.run_task("Applying skin", operation, done)
+        window.run_task("Applying skin", operation, done, profile["id"])

@@ -122,6 +122,8 @@ class InstanceDialog(QDialog):
         self.window_.content_changed(self.directory)
 
     def add_files(self) -> None:
+        if not self.window_.require_stopped(self.profile):
+            return
         kind = self.kind.currentData()
         pattern = "Mods (*.jar)" if kind == "mod" else "Packs (*.zip)"
         files, _ = QFileDialog.getOpenFileNames(self, "Add files", "", pattern)
@@ -195,7 +197,7 @@ class InstanceDialog(QDialog):
             self.fill_content()
             window.content_changed(directory)
 
-        window.run_task("Updating content", operation, done)
+        window.run_task("Updating content", operation, done, self.profile["id"])
 
     # ── worlds ────────────────────────────────────────────────
     def _build_worlds(self) -> QWidget:
@@ -224,7 +226,7 @@ class InstanceDialog(QDialog):
         root, world = self.window_.game_dir, self.world_paths[row]
         self.window_.run_task(
             "Backing up world", lambda: instance_manager.backup_world(root, self.profile, world),
-            lambda path: self.window_.log(f"World saved to {path}"))
+            lambda path: self.window_.log(f"World saved to {path}"), self.profile["id"])
 
     def delete_world(self) -> None:
         row = self.worlds.currentRow()
@@ -232,11 +234,10 @@ class InstanceDialog(QDialog):
             return
         world = self.world_paths[row]
         if confirm(self, "Delete world", f"Permanently delete “{world.name}”?"):
-            try:
-                instance_manager.delete_world(self.window_.game_dir, self.profile, world)
-            except (OSError, RuntimeError, ValueError) as exc:
-                self.window_.error(str(exc))
-            self.fill_worlds()
+            root = self.window_.game_dir
+            self.window_.run_task(
+                "Deleting world", lambda: instance_manager.delete_world(root, self.profile, world),
+                lambda _result: self.fill_worlds(), self.profile["id"])
 
     # ── screenshots ───────────────────────────────────────────
     def _build_screenshots(self) -> QWidget:

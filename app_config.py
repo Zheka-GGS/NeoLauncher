@@ -79,6 +79,12 @@ class Config:
         except (OSError, ValueError) as exc:
             logger.warning("Could not load settings: %s", exc)
             self.warning = "config.json is damaged; default settings are used."
+            try:
+                if not self.path.is_symlink():
+                    self.path.replace(self.path.with_name(self.path.name + ".bak"))
+                    self.warning += " The old file was kept as config.json.bak."
+            except OSError:
+                pass
         self.data["ram_gb"] = _clamp(self.data.get("ram_gb"), 2, 32, 4)
         self.data["window_width"] = _clamp(self.data.get("window_width"), 320, 7680, 1280)
         self.data["window_height"] = _clamp(self.data.get("window_height"), 240, 4320, 720)

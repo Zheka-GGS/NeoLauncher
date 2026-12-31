@@ -18,11 +18,7 @@ from PIL import Image, UnidentifiedImageError
 
 import paths
 
-try:
-    import httpx
-    _HTTP = httpx
-except ImportError:
-    _HTTP = requests
+_HTTP = requests
 
 
 logger = logging.getLogger("mod_manager")
