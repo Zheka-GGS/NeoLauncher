@@ -70,6 +70,37 @@ def _write_registry(game_dir: str | Path, records: list[dict]) -> None:
     temporary.replace(target)
 
 
+_SETTING_FIELDS = ("ram_gb", "skin_path", "java_path", "jvm_args", "window_width", "window_height")
+
+
+def _is_instance_record(record: dict) -> bool:
+    """A record that owns its own folder (not just settings for a version)."""
+    rid = record.get("id")
+    if not isinstance(rid, str) or record.get("override_for"):
+        return False
+    return (
+        record.get("kind") in ("instance", "modpack")
+        or bool(record.get("project_id"))
+        or rid.startswith("copy-")  # duplicates made by older releases
+    )
+
+
+def _count_mods(root: Path, instance_id: str) -> int:
+    try:
+        mods = launcher_core.profile_directory(root, instance_id) / "mods"
+        return sum(1 for item in mods.glob("*.jar")) if mods.is_dir() else 0
+    except (OSError, ValueError, RuntimeError):
+        return 0
+
+
+def _has_content(root: Path, instance_id: str) -> bool:
+    try:
+        directory = launcher_core.profile_directory(root, instance_id)
+        return directory.is_dir() and any(directory.iterdir())
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def list_profiles(game_dir: str | Path) -> list[dict]:
     root = Path(game_dir).expanduser().resolve()
     installed = launcher_core.installed_versions(root)
@@ -79,52 +110,88 @@ def list_profiles(game_dir: str | Path) -> list[dict]:
         for record in registry
         if isinstance(record.get("override_for"), str)
     }
-    extras: dict[str, dict] = {}
+    settings: dict[str, dict] = {}
+    legacy_names: dict[str, str] = {}
     for record in registry:
         rid = record.get("id")
-        if isinstance(rid, str) and not record.get("override_for"):
-            merged = extras.setdefault(rid, {})
-            for field in ("ram_gb", "skin_path"):
-                if record.get(field) not in (None, ""):
-                    merged[field] = record[field]
-    profiles = []
-    for version in installed:
-        game_version, loader = launcher_core.profile_details(root, version)
-        profiles.append({
-            "id": version,
-            "name": overrides.get(version) or version,
+        if not isinstance(rid, str) or record.get("override_for"):
+            continue
+        merged = settings.setdefault(rid, {})
+        for name in _SETTING_FIELDS:
+            if record.get(name) not in (None, ""):
+                merged[name] = record[name]
+        if record.get("name"):
+            legacy_names[rid] = str(record["name"])
+    instances = [record for record in registry if _is_instance_record(record)]
+    details = {version: launcher_core.profile_details(root, version) for version in installed}
+
+    def build(instance_id, name, version, game_version, loader, kind, record):
+        profile = {
+            "id": instance_id,
+            "name": name,
             "version": version,
-            "instance_key": version,
+            "instance_key": instance_id,
             "game_version": game_version,
             "loader": loader,
-            "kind": "version",
-            "ram_gb": extras.get(version, {}).get("ram_gb"),
-            "skin_path": extras.get(version, {}).get("skin_path", ""),
-        })
-    for record in registry:
-        instance_id = record["id"]
-        if record.get("kind") != "modpack" and not record.get("project_id"):
+            "kind": kind,
+            "runtime_missing": version not in details,
+            "project_id": str(record.get("project_id", "")),
+            "pack_version": str(record.get("pack_version", "")),
+            "mods_count": _count_mods(root, instance_id),
+        }
+        for name_ in _SETTING_FIELDS:
+            profile[name_] = settings.get(instance_id, {}).get(name_)
+        profile["skin_path"] = profile["skin_path"] or ""
+        return profile
+
+    profiles = []
+    used = {str(record.get("version", "")) for record in instances}
+    # Versions that only exist as the base of a loader version (e.g. vanilla under Fabric).
+    parents = {game for version, (game, _loader) in details.items() if game != version}
+    for version, (game_version, loader) in details.items():
+        if (version in used or version in parents) and not _has_content(root, version):
             continue
+        name = overrides.get(version) or legacy_names.get(version) or version
+        profiles.append(build(version, name, version, game_version, loader, "version", {}))
+    for record in instances:
         version = record.get("version", "")
         if not isinstance(version, str) or not version:
             continue
-        detected_game, detected_loader = launcher_core.profile_details(root, version)
-        runtime_missing = version not in installed
-        profiles.append({
-            "id": instance_id,
-            "name": str(record.get("name", instance_id)),
-            "version": version,
-            "instance_key": instance_id,
-            "game_version": str(record.get("game_version") or detected_game),
-            "loader": str(record.get("loader") or detected_loader),
-            "kind": "modpack",
-            "runtime_missing": runtime_missing,
-            "project_id": str(record.get("project_id", "")),
-            "pack_version": str(record.get("pack_version", "")),
-            "ram_gb": record.get("ram_gb", extras.get(instance_id, {}).get("ram_gb")),
-            "skin_path": str(record.get("skin_path") or extras.get(instance_id, {}).get("skin_path", "")),
-        })
+        game_version, loader = details.get(version) or launcher_core.profile_details(root, version)
+        kind = "modpack" if record.get("kind") == "modpack" or record.get("project_id") else "instance"
+        profiles.append(build(
+            record["id"], str(record.get("name", record["id"])), version,
+            str(record.get("game_version") or game_version),
+            str(record.get("loader") or loader), kind, record,
+        ))
     return sorted(profiles, key=lambda profile: (profile["kind"] != "modpack", profile["name"].lower()))
+
+
+def create_instance(game_dir: str | Path, name: str, version: str, game_version: str, loader: str) -> dict:
+    """Register a new isolated instance on top of a shared installed version."""
+    root = Path(game_dir).expanduser().resolve()
+    record = {
+        "id": f"inst-{uuid.uuid4().hex[:10]}",
+        "kind": "instance",
+        "name": str(name).strip()[:120] or f"Minecraft {game_version}",
+        "version": version,
+        "game_version": game_version,
+        "loader": loader,
+    }
+    launcher_core.profile_directory(root, record["id"]).mkdir(parents=True, exist_ok=True)
+    records = _read_registry(root)
+    records.append(record)
+    _write_registry(root, records)
+    return record
+
+
+def reset_instance(game_dir: str | Path, profile: dict) -> int:
+    """Delete an instance's files but keep its entry and settings."""
+    root = Path(game_dir).expanduser().resolve()
+    directory = profile_directory(root, profile)
+    freed = _remove_owned_directory(root, directory, root / "profiles")
+    directory.mkdir(parents=True, exist_ok=True)
+    return freed
 
 
 def register_pack(
@@ -233,33 +300,26 @@ def remove_profile(game_dir: str | Path, profile_id: str) -> int:
         raise ValueError("Profile is no longer installed or does not belong to NeoLauncher.")
     profile = matches[0]
     records = _read_registry(root)
-    modpack_records = [
-        record for record in records
-        if record.get("kind") == "modpack" or record.get("project_id")
-    ]
-    if profile["kind"] == "version" and any(record.get("version") == profile["version"] for record in modpack_records):
-        raise ValueError("This version is needed by an installed modpack. First delete the modpack using it.")
-    if profile["kind"] == "version":
-        dependents = [
-            other for other in launcher_core.installed_versions(root)
-            if other != profile["version"] and launcher_core.profile_details(root, other)[0] == profile["version"]
-        ]
-        if dependents:
-            raise ValueError(f"Version is used by another profile: {', '.join(dependents)}. Its files were not deleted.")
     profiles_root = root / "profiles"
-    instance_dir = profile_directory(root, profile)
-    freed = _remove_owned_directory(root, instance_dir, profiles_root)
+    freed = _remove_owned_directory(root, profile_directory(root, profile), profiles_root)
 
-    if profile["kind"] == "modpack":
-        remaining = [record for record in records if record.get("id") != profile_id]
-        _write_registry(root, remaining)
-    else:
-        remaining = [record for record in records if record.get("override_for") != profile_id]
-        if len(remaining) != len(records):
-            _write_registry(root, remaining)
+    if profile["kind"] != "version":
+        _write_registry(root, [record for record in records if record.get("id") != profile_id])
+        return freed
+
+    version = profile["version"]
+    _write_registry(root, [
+        record for record in records
+        if record.get("override_for") != profile_id
+        and not (record.get("id") == profile_id and not _is_instance_record(record))
+    ])
+    shared = any(_is_instance_record(r) and r.get("version") == version for r in records) or any(
+        other != version and launcher_core.profile_details(root, other)[0] == version
+        for other in launcher_core.installed_versions(root)
+    )
+    if not shared:
         version_root = root / "versions"
-        version_dir = version_root / _slug(profile["version"])
-        freed += _remove_owned_directory(root, version_dir, version_root)
+        freed += _remove_owned_directory(root, version_root / _slug(version), version_root)
     return freed
 
 
@@ -413,8 +473,7 @@ def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dic
     root = Path(game_dir).expanduser().resolve()
     name = str(new_name).strip()[:120] or f"{profile['name']} copy"
     source_dir = profile_directory(root, profile)
-    if not source_dir.is_dir():
-        raise FileNotFoundError("Source instance directory does not exist.")
+    source_dir.mkdir(parents=True, exist_ok=True)
     for item in source_dir.rglob("*"):
         if _is_link_or_junction(item):
             raise RuntimeError("Cannot duplicate a profile containing symlinks or junctions.")
@@ -429,13 +488,9 @@ def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dic
         "version": profile["version"],
         "game_version": profile["game_version"],
         "loader": profile["loader"],
-        "instance_key": new_id,
-        "kind": profile.get("kind", "version"),
+        "kind": "modpack" if profile.get("kind") == "modpack" else "instance",
     }
-    if profile.get("ram_gb"):
-        record["ram_gb"] = profile["ram_gb"]
-    if profile.get("skin_path"):
-        record["skin_path"] = profile["skin_path"]
+    record.update({key: profile[key] for key in _SETTING_FIELDS if profile.get(key)})
     records = _read_registry(root)
     records.append(record)
     _write_registry(root, records)
@@ -465,6 +520,9 @@ def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | 
                     continue
                 zf.write(item, arcname=str(item.relative_to(saves)))
                 count += 1
+    for old in sorted(target_dir.glob(f"{profile['id']}-saves-*.zip"))[:-5]:
+        if old.is_file() and not old.is_symlink():
+            old.unlink(missing_ok=True)
     logger.info("Backed up %d save files for %s", count, profile.get("id"))
     return archive
 
