@@ -7,8 +7,8 @@ import traceback
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 
-from gui import NeoLauncherApp, CURRENT_VERSION
-import theme
+from ui import APP_VERSION, style
+from ui.window import MainWindow
 import paths
 
 
@@ -44,19 +44,17 @@ def main() -> None:
     try:
         app = QApplication(sys.argv)
         app.setStyle("Fusion")
-        app.setStyleSheet(theme.app_stylesheet())
+        app.setStyleSheet(style.stylesheet())
 
         # ── Animated splash screen while the main window boots ──────
         from splash import SplashScreen
-        splash = SplashScreen(CURRENT_VERSION)
+        splash = SplashScreen(APP_VERSION)
         splash.show()
         app.processEvents()
 
-        # NeoLauncher industrial neon theme.
-        window = NeoLauncherApp()
+        window = MainWindow()
         window.show()
         logging.info("Main window shown")
-
 
         if APP_ICON.exists():
             app.setWindowIcon(QIcon(str(APP_ICON)))

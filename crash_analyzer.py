@@ -9,11 +9,12 @@ from pathlib import Path
 logger = logging.getLogger("crash_analyzer")
 
 
-def _newest_crash(instance_dir: Path) -> Path | None:
+def _newest_crash(instance_dir: Path, since: float = 0.0) -> Path | None:
     crash_dir = instance_dir / "crash-reports"
     if not crash_dir.is_dir():
         return None
-    files = [p for p in crash_dir.iterdir() if p.is_file() and p.suffix.lower() == ".txt"]
+    files = [p for p in crash_dir.iterdir()
+             if p.is_file() and p.suffix.lower() == ".txt" and p.stat().st_mtime >= since]
     if not files:
         return None
     return max(files, key=lambda p: p.stat().st_mtime)
@@ -34,7 +35,6 @@ def _extract_mod(text: str) -> str | None:
         r"Mod \[([A-Za-z0-9 _-]+)\]",
         r"([A-Za-z0-9_-]+)\s+has failed to load",
         r"Failed to load mod[:\s]+([A-Za-z0-9_-]+)",
-        r"([a-z0-9._-]+\.jar)",
     ]
     for pattern in patterns:
         match = re.search(pattern, text, re.IGNORECASE)
@@ -43,11 +43,13 @@ def _extract_mod(text: str) -> str | None:
     return None
 
 
-def analyze(instance_dir: str | Path) -> dict:
+def analyze(instance_dir: str | Path, since: float = 0.0) -> dict:
     """Return {'title': str, 'hint': str, 'mod': str|None}."""
     root = Path(instance_dir)
-    crash = _newest_crash(root)
+    crash = _newest_crash(root, since)
     log = root / "logs" / "latest.log"
+    if not log.is_file() or log.stat().st_mtime < since:
+        log = root / "logs" / "neolauncher-game.log"
     text = ""
     source = ""
     if crash is not None:
@@ -64,19 +66,19 @@ def analyze(instance_dir: str | Path) -> dict:
 
     if "outofmemoryerror" in lowered or "java heap space" in lowered:
         return {"title": "Not enough RAM",
-                "hint": "The game used all allocated RAM. Increase the RAM slider in the profile (4-8 GB) and remove heavy mods/shaders.",
+                "hint": "The game used all allocated RAM. Increase RAM in the instance settings (4-8 GB) and remove heavy mods/shaders.",
                 "mod": mod}
     if "requires java" in lowered or "incompatible java" in lowered or "unsupported class" in lowered:
         match = re.search(r"requires java (\d+)", lowered) or re.search(r"java (\d+)", lowered)
         version = match.group(1) if match else "?"
         return {"title": "Incompatible Java version",
-                "hint": f"The mod or game requires Java {version}. Install the matching version on the Java tab (8/17/21) and select it.",
+                "hint": f"The mod or game requires Java {version}. Install the matching version on the Java tab (8/17/21/25) or leave Java on automatic.",
                 "mod": mod}
     if "incompatible" in lowered and "mod" in lowered:
         match = re.search(r"incompatible mod:?\s*([^\n]+)", lowered)
         culprit = match.group(1).strip() if match else (mod or "unknown mod")
         return {"title": "Incompatible mod",
-                "hint": f"Incompatible mod detected: {culprit}. Disable or remove it on the Mods tab and check the game version.",
+                "hint": f"Incompatible mod detected: {culprit}. Disable or remove it in the instance's Content tab and check the game version.",
                 "mod": culprit}
     if "missing" in lowered and "dependency" in lowered:
         match = re.search(r"missing:?\s*([^\n]+)", lowered)

@@ -113,6 +113,14 @@ def profile_details(game_dir: str | Path, profile_id: str) -> tuple[str, str]:
     return current_id, loader
 
 
+def loader_versions(loader: str, game_version: str) -> list[str]:
+    """Published builds of a mod loader for one Minecraft version, newest first."""
+    if loader == "Vanilla":
+        return []
+    mod_loader = _library().mod_loader.get_mod_loader(loader.lower())
+    return list(mod_loader.get_loader_versions(game_version, False))
+
+
 def installed_versions(game_dir: str | Path) -> list[str]:
     lib = _library()
     root = Path(game_dir).expanduser().resolve()
@@ -243,7 +251,8 @@ def install_profile(
     progress: ProgressCallback | None = None,
     loader_version: str | None = None,
 ) -> str:
-    if not re.fullmatch(r"(?:\d+\.\d+(?:\.\d+)?(?:[-A-Za-z0-9_.]+)?|\d{2}w\d{2}[a-z])", str(game_version)):
+    # Old alpha/beta ids look like "a1.0.4" or "b1.7.3"; anything path-like is refused.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}", str(game_version)) or ".." in str(game_version):
         raise ValueError("Invalid Minecraft version identifier.")
     if loader not in {"Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"}:
         raise ValueError(f"Unknown loader: {loader}")

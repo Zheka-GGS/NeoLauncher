@@ -49,7 +49,17 @@ def search_modpacks(query: str, limit: int = 20, index: str = "relevance", offse
     return [hit for hit in hits if isinstance(hit, dict) and int(hit.get("downloads", 0)) > 0]
 
 
-def _fetch_latest_pack_version(project_id: str) -> tuple[dict, dict]:
+def list_pack_versions(project_id: str) -> list[dict]:
+    response = requests.get(
+        f"{API}/project/{project_id}/version",
+        headers={"User-Agent": USER_AGENT},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def _fetch_latest_pack_version(project_id: str, version_id: str = "") -> tuple[dict, dict]:
     response = requests.get(
         f"{API}/project/{project_id}/version",
         headers={"User-Agent": USER_AGENT},
@@ -59,7 +69,9 @@ def _fetch_latest_pack_version(project_id: str) -> tuple[dict, dict]:
     versions = response.json()
     if not versions:
         raise RuntimeError("Modrinth has no published versions for this modpack.")
-    version = versions[0]
+    version = next((v for v in versions if v.get("id") == version_id), None) if version_id else versions[0]
+    if version is None:
+        raise RuntimeError("That modpack version is no longer published.")
     files = version.get("files", [])
     pack_file = next(
         (file for file in files if str(file.get("filename", "")).lower().endswith(".mrpack")),
@@ -158,6 +170,7 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
     if expanded > MAX_EXPANDED_BYTES:
         raise ValueError("Unpacked archive exceeds 3 GB limit.")
     seen: set[str] = set()
+    replaced: set[str] = set()
     directories: set[str] = set()
     copied = 0
     members.sort(key=lambda item: 1 if item.filename.replace("\\", "/").startswith("client-overrides/") else 0)
@@ -189,8 +202,12 @@ def _extract_overrides(archive: zipfile.ZipFile, staging: Path) -> int:
         ):
             raise ValueError(f"Modpack contains a file/directory conflict: {member.filename}")
         key = output_key
-        if key in seen:
+        # client-overrides are meant to replace files from overrides
+        client = relative.parts[0] == "client-overrides"
+        if key in seen and not (client and key not in replaced):
             raise ValueError(f"Modpack contains a duplicate path: {member.filename}")
+        if client:
+            replaced.add(key)
         seen.add(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(member) as source, target.open("wb") as output:
@@ -333,13 +350,13 @@ def _install_archive(archive_path: Path, root: Path, project_id: str, version_id
     }
 
 
-def install_modpack(project_id: str, game_dir: str | Path, progress=None) -> dict:
+def install_modpack(project_id: str, game_dir: str | Path, progress=None, version_id: str = "") -> dict:
     logger.info("Installing modpack: project=%s game_dir=%s", project_id, game_dir)
     if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", project_id):
         raise ValueError("Invalid Modrinth identifier.")
     root = Path(game_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    pack_version, pack_file = _fetch_latest_pack_version(project_id)
+    pack_version, pack_file = _fetch_latest_pack_version(project_id, version_id)
     version_id = str(pack_version.get("id", ""))
     pack_name = str(pack_version.get("name") or pack_version.get("version_number") or project_id)[:120]
     if not version_id:

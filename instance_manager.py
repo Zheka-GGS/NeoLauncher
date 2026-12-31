@@ -510,6 +510,10 @@ def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | 
     if target_dir.exists() and not target_dir.is_dir():
         raise RuntimeError("Backup directory path is not a directory.")
     target_dir.mkdir(parents=True, exist_ok=True)
+    files = [p for p in saves.rglob("*") if p.is_file() and not p.is_symlink()] if saves.is_dir() else []
+    previous = sorted(target_dir.glob(f"{profile['id']}-saves-*.zip"))
+    if previous and files and max(p.stat().st_mtime for p in files) <= previous[-1].stat().st_mtime:
+        return previous[-1]
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     archive = target_dir / f"{profile['id']}-saves-{timestamp}.zip"
     count = 0
@@ -573,3 +577,55 @@ def import_profile(game_dir: str | Path, profile: dict, zip_path: str | Path) ->
             count += 1
     logger.info("Imported %d files into profile %s", count, profile.get("id"))
     return count
+
+
+def update_settings(game_dir: str | Path, profile_id: str, **fields) -> None:
+    """Persist per-instance settings (RAM, Java, window size, skin)."""
+    root = Path(game_dir).expanduser().resolve()
+    records = _read_registry(root)
+    for record in records:
+        if record.get("id") == profile_id and not record.get("override_for"):
+            record.update(fields)
+            break
+    else:
+        records.append({"id": profile_id, **fields})
+    _write_registry(root, records)
+
+
+def remove_launcher_data(game_dir: str | Path) -> None:
+    """Delete only what NeoLauncher created; official-launcher data stays."""
+    root = Path(game_dir).expanduser().resolve()
+    for owned in (root / "profiles", root / "backups", root / "java", root / "cache" / "neolauncher"):
+        if owned.is_dir() and not _is_link_or_junction(owned):
+            shutil.rmtree(owned, ignore_errors=True)
+    registry_path(root).unlink(missing_ok=True)
+
+
+def list_worlds(game_dir: str | Path, profile: dict) -> list[Path]:
+    saves = profile_directory(game_dir, profile) / "saves"
+    if not saves.is_dir() or _is_link_or_junction(saves):
+        return []
+    return sorted(
+        (p for p in saves.iterdir() if p.is_dir() and not _is_link_or_junction(p)),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+
+
+def backup_world(game_dir: str | Path, profile: dict, world: Path) -> Path:
+    root = Path(game_dir).expanduser().resolve()
+    target_dir = root / "backups"
+    if _is_link_or_junction(target_dir):
+        raise RuntimeError("Backup directory cannot be a symlink or junction.")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    archive = target_dir / f"{profile['id']}-world-{_slug(world.name)}-{datetime.now():%Y%m%d-%H%M%S}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for item in world.rglob("*"):
+            if item.is_file() and not item.is_symlink():
+                zf.write(item, arcname=f"{world.name}/{item.relative_to(world)}")
+    return archive
+
+
+def delete_world(game_dir: str | Path, profile: dict, world: Path) -> None:
+    root = Path(game_dir).expanduser().resolve()
+    saves = profile_directory(root, profile) / "saves"
+    _remove_owned_directory(root, world, saves)
