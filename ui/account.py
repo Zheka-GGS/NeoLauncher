@@ -41,8 +41,8 @@ class AccountPage(QWidget):
         self.name.setMaxLength(16)
         self.name.returnPressed.connect(self.save_name)
         form.addRow("Player name", self.name)
-        form.addRow("", label("3–16 Latin letters, digits or _. Offline accounts work in "
-                              "single-player and offline-mode servers.", "muted", True))
+        form.addRow("", label("3–16 Latin letters, digits or _. Offline accounts work in"
+                              "\nsingle-player and offline-mode servers.", "muted"))
         form.addRow("", left(button("Save name", self.save_name, "primary")))
         self.model = QComboBox()
         self.model.addItems(["Classic", "Slim"])
