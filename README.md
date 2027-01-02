@@ -23,6 +23,8 @@ A square dark interface with neon cyan, magenta and lime accents (no rounded cor
 - Download list: pick several mods and versions, install them together
 - Config editor with search, syntax check (JSON, TOML), and a backup of the original
 - Create your own `.mrpack` modpack from an instance
+- Import setups from `.minecraft` (official, TLauncher), PrismLauncher, MultiMC, CurseForge and Modrinth App
+- Rotatable 3D skin preview
 - Worlds (backup, delete), screenshots, config files and the game log per instance
 - Modrinth and CurseForge search filtered by the instance version and loader; dependencies installed automatically
 - `.mrpack` modpacks with a version picker and checksum verification

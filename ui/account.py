@@ -19,7 +19,8 @@ from PyQt6.QtWidgets import (
 
 import instance_manager
 import skin_manager
-from ui.widgets import button, label, left, panel, pil_to_pixmap
+from ui.skin_view import SkinView
+from ui.widgets import button, label, left, panel
 
 USERNAME = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 
@@ -46,7 +47,7 @@ class AccountPage(QWidget):
         form.addRow("", left(button("Save name", self.save_name, "primary")))
         self.model = QComboBox()
         self.model.addItems(["Classic", "Slim"])
-        self.model.currentTextChanged.connect(lambda text: window.config.set(skin_model=text))
+        self.model.currentTextChanged.connect(self.set_model)
         form.addRow("Arm model", self.model)
         form.addRow("Skin file", left(button("Choose PNG…", self.choose_skin)))
         form.addRow("", left(button("Apply to selected instance", self.apply_skin, "primary")))
@@ -58,9 +59,11 @@ class AccountPage(QWidget):
         preview.setFixedWidth(340)
         box = QVBoxLayout(preview)
         box.addWidget(label("PREVIEW", "eyebrow"), alignment=Qt.AlignmentFlag.AlignHCenter)
-        self.figure = label("No skin selected", "muted")
-        self.figure.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.figure = SkinView()
         box.addWidget(self.figure, 1)
+        self.hint = label("", "muted", True)
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(self.hint)
         row.addWidget(preview)
         root.addLayout(row, 1)
 
@@ -76,12 +79,17 @@ class AccountPage(QWidget):
         source = self.skin_source()
         profile = self.window_.profile()
         self.caption.setText(f"Selected instance: {profile['name']}" if profile else "No instance selected.")
-        self.figure.setText("No skin selected")
-        if source and Path(source).is_file():
-            try:
-                self.figure.setPixmap(pil_to_pixmap(skin_manager.make_3d_preview(source, 288)))
-            except (OSError, ValueError) as exc:
-                self.figure.setText(f"Preview unavailable: {exc}")
+        self.show_skin()
+
+    def set_model(self, text: str) -> None:
+        self.window_.config.set(skin_model=text)
+        self.show_skin()
+
+    def show_skin(self) -> None:
+        source = self.skin_source()
+        chosen = source if source and Path(source).is_file() else None
+        loaded = self.figure.set_skin(chosen, self.model.currentText() == "Slim")
+        self.hint.setText("Drag to rotate" if chosen and loaded else "No skin selected. Drag to rotate.")
 
     def save_name(self) -> None:
         name = self.name.text().strip()

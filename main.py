@@ -24,6 +24,8 @@ def _setup_logging() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         encoding="utf-8",
     )
+    # Parallel downloads overflow the pool; that is harmless noise in the log.
+    logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
 
 def _handle_exception(exc_type, exc_value, exc_tb) -> None:
