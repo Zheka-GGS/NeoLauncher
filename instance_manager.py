@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+from contextlib import contextmanager
 from datetime import datetime
 import uuid
 import zipfile
@@ -238,7 +239,7 @@ def rename_profile(game_dir: str | Path, profile_id: str, new_name: str) -> str:
     for record in records:
         if record.get("id") == profile_id and record.get("kind") != "override":
             record["name"] = name
-            _write_registry(root, records)
+            _write_registry(root, [r for r in records if r.get("override_for") != profile_id])
             return name
     records = [r for r in records if r.get("override_for") != profile_id]
     records.append({"override_for": profile_id, "name": name})
@@ -251,6 +252,33 @@ def discard_unregistered_instance(game_dir: str | Path, instance_id: str) -> int
     ensure_pack_id_available(root, instance_id)
     target = launcher_core.profile_directory(root, instance_id)
     return _remove_owned_directory(root, target, root / "profiles")
+
+
+@contextmanager
+def set_aside(game_dir: str | Path, profile: dict):
+    """Move an instance out of the way while it is rebuilt; put it back on failure."""
+    root = Path(game_dir).expanduser().resolve()
+    directory = profile_directory(root, profile)
+    parked = directory.with_name(f".reinstall-{uuid.uuid4().hex[:8]}")
+    before = _read_registry(root)
+    mine = [record for record in before if record.get("id") == profile["id"]]
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.rename(parked)
+    try:
+        _write_registry(root, [r for r in before if r.get("id") != profile["id"]])
+        yield
+    except BaseException:
+        if directory.exists():
+            _remove_owned_directory(root, directory, root / "profiles")
+        parked.rename(directory)
+        records = [r for r in _read_registry(root) if r.get("id") != profile["id"]]
+        _write_registry(root, records + mine)
+        raise
+    # Keep the user's name and settings on the fresh copy.
+    keep = {k: v for record in mine for k, v in record.items() if k in _SETTING_FIELDS or k == "name"}
+    if keep:
+        update_settings(root, profile["id"], **keep)
+    _remove_owned_directory(root, parked, root / "profiles")
 
 
 def profile_directory(game_dir: str | Path, profile: dict) -> Path:
@@ -498,8 +526,20 @@ def duplicate_profile(game_dir: str | Path, profile: dict, new_name: str) -> dic
     return record
 
 
-def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | None = None) -> Path:
-    """Zip the instance saves folder before launch. Returns the archive path."""
+def _write_zip(archive: Path, members: list[tuple[Path, str]]) -> None:
+    """A half-written archive (disk full, crash) must never look like a backup."""
+    partial = archive.with_name(archive.name + ".part")
+    try:
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item, name in members:
+                zf.write(item, arcname=name)
+        partial.replace(archive)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | None = None) -> Path | None:
+    """Zip the instance saves folder before launch. Returns the archive, or None without worlds."""
     root = Path(game_dir).expanduser().resolve()
     instance_dir = profile_directory(root, profile)
     saves = instance_dir / "saves"
@@ -509,17 +549,17 @@ def backup_saves(game_dir: str | Path, profile: dict, backups_dir: str | Path | 
         raise RuntimeError("Backup directory cannot be a symlink or junction.")
     if target_dir.exists() and not target_dir.is_dir():
         raise RuntimeError("Backup directory path is not a directory.")
+    files = [p for p in saves.rglob("*") if p.is_file() and not p.is_symlink()] if saves.is_dir() else []
+    if not files:
+        return None  # an empty archive would push a good one out of the rotation
     target_dir.mkdir(parents=True, exist_ok=True)
+    previous = sorted(target_dir.glob(f"{profile['id']}-saves-*.zip"))
+    if previous and max(p.stat().st_mtime for p in files) <= previous[-1].stat().st_mtime:
+        return previous[-1]
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     archive = target_dir / f"{profile['id']}-saves-{timestamp}.zip"
-    count = 0
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
-        if saves.is_dir():
-            for item in saves.rglob("*"):
-                if item.is_symlink() or not item.is_file():
-                    continue
-                zf.write(item, arcname=str(item.relative_to(saves)))
-                count += 1
+    _write_zip(archive, [(item, str(item.relative_to(saves))) for item in files])
+    count = len(files)
     for old in sorted(target_dir.glob(f"{profile['id']}-saves-*.zip"))[:-5]:
         if old.is_file() and not old.is_symlink():
             old.unlink(missing_ok=True)
@@ -573,3 +613,83 @@ def import_profile(game_dir: str | Path, profile: dict, zip_path: str | Path) ->
             count += 1
     logger.info("Imported %d files into profile %s", count, profile.get("id"))
     return count
+
+
+def update_settings(game_dir: str | Path, profile_id: str, **fields) -> None:
+    """Persist per-instance settings (RAM, Java, window size, skin)."""
+    root = Path(game_dir).expanduser().resolve()
+    records = _read_registry(root)
+    for record in records:
+        if record.get("id") == profile_id and not record.get("override_for"):
+            record.update(fields)
+            break
+    else:
+        records.append({"id": profile_id, **fields})
+    _write_registry(root, records)
+
+
+def remove_launcher_data(game_dir: str | Path) -> None:
+    """Delete only what NeoLauncher created.
+
+    The game folder can be anything the user picked, so generic folder names
+    (backups, java, profiles) are never removed wholesale.
+    """
+    root = Path(game_dir).expanduser().resolve()
+    owned_ids = {str(record.get("id")) for record in _read_registry(root) if record.get("id")}
+    owned_ids |= {profile["id"] for profile in list_profiles(root)}
+    owned: list[Path] = []
+    for profile_id in owned_ids:
+        owned.append(launcher_core.profile_directory(root, profile_id))
+    profiles_root = root / "profiles"
+    if profiles_root.is_dir() and not _is_link_or_junction(profiles_root):
+        owned += [p for p in profiles_root.iterdir() if p.name.startswith((".staging-", ".reinstall-"))]
+    java_root = root / "java"
+    if java_root.is_dir() and not _is_link_or_junction(java_root):
+        owned += list(java_root.glob("openjdk-*-windows-x64"))
+    owned.append(root / "cache" / "neolauncher")
+    for directory in owned:
+        if directory.is_dir() and not _is_link_or_junction(directory):
+            shutil.rmtree(directory, ignore_errors=True)
+    backups = root / "backups"
+    if backups.is_dir() and not _is_link_or_junction(backups):
+        pattern = re.compile(r"^(.+?)-(saves|world-.+)-\d{8}-\d{6}\.zip(\.part)?$")
+        for archive in backups.iterdir():
+            match = pattern.match(archive.name)
+            if match and match.group(1) in owned_ids and archive.is_file():
+                archive.unlink(missing_ok=True)
+    for directory in (profiles_root, java_root, backups, root / "cache"):
+        try:
+            directory.rmdir()  # only succeeds when nothing of the user's is left
+        except OSError:
+            pass
+    registry_path(root).unlink(missing_ok=True)
+
+
+def list_worlds(game_dir: str | Path, profile: dict) -> list[Path]:
+    saves = profile_directory(game_dir, profile) / "saves"
+    if not saves.is_dir() or _is_link_or_junction(saves):
+        return []
+    return sorted(
+        (p for p in saves.iterdir() if p.is_dir() and not _is_link_or_junction(p)),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+
+
+def backup_world(game_dir: str | Path, profile: dict, world: Path) -> Path:
+    root = Path(game_dir).expanduser().resolve()
+    target_dir = root / "backups"
+    if _is_link_or_junction(target_dir):
+        raise RuntimeError("Backup directory cannot be a symlink or junction.")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    archive = target_dir / f"{profile['id']}-world-{_slug(world.name)}-{datetime.now():%Y%m%d-%H%M%S}.zip"
+    _write_zip(archive, [
+        (item, f"{world.name}/{item.relative_to(world)}")
+        for item in world.rglob("*") if item.is_file() and not item.is_symlink()
+    ])
+    return archive
+
+
+def delete_world(game_dir: str | Path, profile: dict, world: Path) -> None:
+    root = Path(game_dir).expanduser().resolve()
+    saves = profile_directory(root, profile) / "saves"
+    _remove_owned_directory(root, world, saves)

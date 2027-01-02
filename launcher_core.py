@@ -113,6 +113,14 @@ def profile_details(game_dir: str | Path, profile_id: str) -> tuple[str, str]:
     return current_id, loader
 
 
+def loader_versions(loader: str, game_version: str) -> list[str]:
+    """Published builds of a mod loader for one Minecraft version, newest first."""
+    if loader == "Vanilla":
+        return []
+    mod_loader = _library().mod_loader.get_mod_loader(loader.lower())
+    return list(mod_loader.get_loader_versions(game_version, False))
+
+
 def installed_versions(game_dir: str | Path) -> list[str]:
     lib = _library()
     root = Path(game_dir).expanduser().resolve()
@@ -236,6 +244,24 @@ def _install_profile_impl(
     raise ValueError(f"Unknown loader: {loader}")
 
 
+def is_version_id(value) -> bool:
+    """Mojang ids may contain spaces ("1.14 Pre-Release 1"); path tricks are refused."""
+    text = str(value)
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,159}", text)) and ".." not in text
+
+
+def loader_build(version_id: str, game_version: str, loader: str) -> str | None:
+    """The loader version inside an installed profile id, e.g. fabric-loader-0.15.0-1.21.1."""
+    patterns = {
+        "Fabric": rf"fabric-loader-(.+)-{re.escape(game_version)}",
+        "Quilt": rf"quilt-loader-(.+)-{re.escape(game_version)}",
+        "Forge": rf"{re.escape(game_version)}-forge-(.+)",
+        "NeoForge": r"neoforge-(.+)",
+    }
+    match = re.fullmatch(patterns[loader], version_id) if loader in patterns else None
+    return match.group(1) if match else None
+
+
 def install_profile(
     game_version: str,
     loader: str,
@@ -243,7 +269,8 @@ def install_profile(
     progress: ProgressCallback | None = None,
     loader_version: str | None = None,
 ) -> str:
-    if not re.fullmatch(r"(?:\d+\.\d+(?:\.\d+)?(?:[-A-Za-z0-9_.]+)?|\d{2}w\d{2}[a-z])", str(game_version)):
+    # Old alpha/beta ids look like "a1.0.4" or "b1.7.3"; anything path-like is refused.
+    if not is_version_id(game_version):
         raise ValueError("Invalid Minecraft version identifier.")
     if loader not in {"Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"}:
         raise ValueError(f"Unknown loader: {loader}")
@@ -380,7 +407,7 @@ def resolve_java(
 def verify_profile(game_dir: str | Path, version: str) -> tuple[bool, str]:
     try:
         root = _managed_root(game_dir)
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", str(version)):
+        if not is_version_id(version):
             return False, "Invalid Minecraft version identifier."
         version_dir = _validate_game_subdirectory(root, "versions") / str(version)
         junction_check = getattr(version_dir, "is_junction", None)
@@ -420,7 +447,7 @@ def build_command(
 ) -> list[str]:
     lib = _library()
     root = _managed_root(game_dir)
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", str(version)):
+    if not is_version_id(version):
         raise ValueError("Invalid Minecraft version identifier.")
     instance_dir = profile_directory(root, instance_id or version)
     instance_dir.mkdir(parents=True, exist_ok=True)

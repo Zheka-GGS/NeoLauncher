@@ -129,6 +129,12 @@ def configure_skin(
             mod_path.unlink()
         if not mod_path.exists():
             download_file(mod_file["url"], mod_path, mod_file.get("hashes"))
+        # Two copies of the loader stop the game from starting.
+        for other in mods_dir.iterdir():
+            name = other.name.lower()
+            if (other.name != mod_filename and name.startswith("customskinloader")
+                    and name.endswith((".jar", ".jar.disabled")) and other.is_file()):
+                other.unlink()
     except requests.RequestException as exc:
         logger.warning("CustomSkinLoader download failed (%s); installing local skin files only.", exc)
     except RuntimeError as exc:

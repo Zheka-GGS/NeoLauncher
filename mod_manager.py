@@ -18,11 +18,7 @@ from PIL import Image, UnidentifiedImageError
 
 import paths
 
-try:
-    import httpx
-    _HTTP = httpx
-except ImportError:
-    _HTTP = requests
+_HTTP = requests
 
 
 logger = logging.getLogger("mod_manager")
@@ -148,11 +144,12 @@ def search_mods(query: str, game_version: str, loader: str, limit: int = 20, off
     logger.info("Searching mods: query=%s version=%s loader=%s limit=%s offset=%s category=%s index=%s type=%s",
                 query, game_version, loader, limit, offset, category, index, project_type)
     loader_ids = {"Fabric": "fabric", "Forge": "forge", "Quilt": "quilt", "NeoForge": "neoforge"}
-    if loader not in loader_ids:
-        raise ValueError("Choose a supported mod loader.")
     facets = [[f"versions:{game_version}"], [f"project_type:{project_type}"]]
     if project_type == "mod":
-        facets.append([f"categories:{loader.lower()}"])
+        if loader not in loader_ids:
+            raise ValueError("Mods need a Fabric, Quilt, Forge or NeoForge instance.")
+        accepted = [loader_ids[loader]] + (["fabric"] if loader == "Quilt" else [])
+        facets.append([f"categories:{name}" for name in accepted])
     if category and category != "All":
         facets.append([f"categories:{category.lower()}"])
     if index not in {"relevance", "downloads", "follows", "newest", "updated"}:
@@ -278,12 +275,14 @@ def install_curseforge_mod(mod_id: str, game_version: str, loader: str,
         raise ValueError("Invalid CurseForge mod id.")
     response = _HTTP.get(
         f"{CURSEFORGE_API}/mods/{mod_id}/files",
-        params={"gameVersion": game_version, "pageSize": 50},
+        params={"gameVersion": game_version, "pageSize": 50,
+                "modLoaderType": {"Fabric": 4, "Forge": 1, "Quilt": 5, "NeoForge": 6}.get(loader, 0)},
         headers=curseforge_headers(api_key),
         timeout=20,
     )
     response.raise_for_status()
-    files = response.json().get("data", [])
+    files = sorted(response.json().get("data", []),
+                   key=lambda item: str(item.get("fileDate", "")), reverse=True)
     if not files:
         raise RuntimeError("CurseForge has no file for this mod and version.")
     loader_names = {"Fabric": "Fabric", "Forge": "Forge", "Quilt": "Quilt", "NeoForge": "NeoForge"}
@@ -300,15 +299,6 @@ def install_curseforge_mod(mod_id: str, game_version: str, loader: str,
         None,
     )
     if file_info is None:
-        file_info = next(
-            (
-                item for item in files
-                if isinstance(item, dict)
-                and game_version in item.get("gameVersions", [])
-            ),
-            None,
-        )
-    if file_info is None:
         raise RuntimeError(f"CurseForge has no file for Minecraft {game_version} and {loader}.")
     download_url = file_info.get("downloadUrl")
     if not download_url:
@@ -318,7 +308,8 @@ def install_curseforge_mod(mod_id: str, game_version: str, loader: str,
     if not filename.lower().endswith(".jar"):
         filename += ".jar"
     destination = _project_subdir(game_dir, "mod") / filename
-    return download_file(download_url, destination, None, progress=progress)
+    sha1 = next((h.get("value") for h in file_info.get("hashes", []) if h.get("algo") == 1), None)
+    return download_file(download_url, destination, {"sha1": sha1} if sha1 else None, progress=progress)
 
 
 def cached_icon_path(project_id: str) -> Path:
@@ -402,7 +393,11 @@ def install_mod(
     progress: Callable[[int, int], None] | None = None,
     project_type: str = "mod",
     _depth: int = 0,
+    title: str = "",
+    failed: list[str] | None = None,
 ) -> Path:
+    import content
+
     logger.info("Installing %s: project=%s version=%s loader=%s game_dir=%s",
                 project_type, project_id, game_version, loader, game_dir)
     if _depth > 4:
@@ -416,7 +411,8 @@ def install_mod(
     if project_type == "mod":
         if loader not in loader_ids:
             raise ValueError("Mods are available only for modified profiles.")
-        params["loaders"] = json.dumps([loader_ids[loader]])
+        accepted = [loader_ids[loader]] + (["fabric"] if loader == "Quilt" else [])
+        params["loaders"] = json.dumps(accepted)
     response = _HTTP.get(
         f"{API}/project/{project_id}/version",
         params=params,
@@ -451,17 +447,22 @@ def install_mod(
             installed = download_file(file_info["url"], destination, hashes, progress=progress)
     else:
         installed = download_file(file_info["url"], destination, hashes, progress=progress)
+    content.remove_other_versions(game_dir, project_type, project_id, destination.name)
+    content.record(game_dir, destination.name, project_id, title or destination.stem)
     for dependency in version_data.get("dependencies", []):
         if not isinstance(dependency, dict):
             continue
         if dependency.get("dependency_type") != "required":
             continue
         dep_id = str(dependency.get("project_id", ""))
-        if dep_id and dep_id != project_id:
+        if dep_id and dep_id != project_id and dep_id not in content.installed_projects(game_dir):
             try:
-                install_mod(dep_id, game_version, loader, game_dir, progress, project_type, _depth + 1)
-            except (OSError, ValueError, RuntimeError) as exc:
+                install_mod(dep_id, game_version, loader, game_dir, progress, "mod",
+                            _depth + 1, failed=failed)
+            except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
                 logger.warning("Failed to install dependency %s: %s", dep_id, exc)
+                if failed is not None:
+                    failed.append(f"{dep_id}: {exc}")
     return installed
 
 

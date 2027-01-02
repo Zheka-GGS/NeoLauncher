@@ -6,28 +6,28 @@ NeoLauncher is a Minecraft launcher with a modern dark interface inspired by pop
 
 ## Interface
 
-- **Compact cyberpunk layout:** dark panels, cyan/magenta accents and an icon-only navigation rail.
-- **Neon compact layout:** cyan/magenta accents, icon-only rail navigation and reduced decorative labels.
-- Top header with breadcrumbs (NeoLauncher / current page), dynamic title and status pill.
-- Content in web containers with padding, card grids, hero section, quick actions.
-- Single high-contrast dark theme with a global QSS stylesheet: hover states, modern scrollbars and instant console toggle.
-- Animated splash screen while the launcher boots.
-- Mod icons are cached in memory only (nothing is written to disk).
+A square dark interface with neon cyan, magenta and lime accents (no rounded corners). Pages are in the top navigation:
+
+- **Library** — instances as tiles; the side panel has Play/Stop, mod management, folder, copy, rename, delete.
+- **Browse** — one Modrinth/CurseForge catalog for mods, modpacks, resource packs and shaders, with details, gallery and install target.
+- **Account** — offline username and skin.
+- **Settings** — game, Java, launcher, updates and storage.
+- **Achievements** and **Log**.
 
 ## Features
 
-- Minecraft installation (Vanilla, Fabric, Forge, NeoForge, Quilt)
-- **Profiles (KLauncher-style):** skin preview (head + texture), Classic/Slim model, profile renaming, loader filters, account and username management, storage info
-- Offline mode: custom nickname and stable offline UUID
-- Mod catalog from Modrinth (search, server-side category filtering, infinite scroll)
-- Modpack installation in .mrpack format (with checksum verification)
-- **Mod/Modpack detail page inside the launcher** (TLauncher-style): description, gallery, versions, install button — click any card
-- Java manager: automatic Java 17/21 download via Adoptium
-- Launcher self-update check on GitHub
-- **Achievement system with real conditions:** 22 achievements, 4 tiers (bronze/silver/gold/diamond), progress bars; impossible to get for free — only through stats (launches, hours played, installed mods, skins, Java, loaders, active days)
-- Asynchronous work: network requests (versions, icons) never block the UI; micro-freezes eliminated
-- Clean install (Reinstall) and junk cleanup (logs/crashes/screenshots, cache, .part/.tmp/.staging)
-- Security: HTTPS only, SHA-1/SHA-512 verification, protection against external links in archives, symlink/junction validation
+- Minecraft installation: Vanilla, Fabric, Forge, NeoForge, Quilt, with a choice of loader version
+- Isolated instances (own mods, saves, configs), rename, duplicate, delete
+- Per-instance content manager: enable/disable, remove, check for and apply mod updates (Modrinth)
+- Worlds (backup, delete), screenshots, config files and the game log per instance
+- Modrinth and CurseForge search filtered by the instance version and loader; dependencies installed automatically
+- `.mrpack` modpacks with a version picker and checksum verification
+- Automatic Java download (Adoptium 8/17/21/25, Windows) or your own `java.exe`
+- JVM presets, RAM and window size per launcher or per instance
+- World backups before launch, only when the worlds changed
+- Offline profile and per-instance skins via CustomSkinLoader
+- Crash hints from the crash report and game log
+- Achievements, background music, launcher update check
 
 ## Requirements
 
@@ -49,47 +49,24 @@ pip install -r requirements.txt
 python main.py
 ```
 
-## Usage
-
-- **Home** — profile selection and Play button, stats, quick actions.
-- **Profiles** — account and skin panel (head, texture, Classic/Slim model, apply skin), username, storage; create instances, filters (All/Vanilla/Fabric/Forge/NeoForge/Quilt/Modpacks), rename, delete, clean.
-- **Mods & Modpacks** — identical catalog pages: vertical cards, search, sort, infinite scroll, auto-preload, detail page. Project types: Mods / Shaders / Resource Packs / Data Packs (installed to the right folders, dependencies auto-downloaded). Source: **Modrinth** and **CurseForge** (needs `curseforge_api_key` in config.json).
-- **Async HTTP** — mod search and icon downloads use **httpx** (with requests fallback) inside a ThreadPoolExecutor; hashing runs in worker threads, so scrolling the catalog never freezes the UI.
-- **Music ducking** — background music auto-pauses when Minecraft launches and resumes when the game closes (no C418 overlap).
-- **Crash analysis** — on a crash the launcher parses the newest crash-report / latest.log and shows a clear Ukrainian hint (out of memory, wrong Java version, incompatible mod, missing dependency).
-- **Duplicate profile** — clone an instance before experimenting; **auto-backup of saves** (.zip) before every launch (`auto_backup_saves` in config.json).
-- **JVM presets** — Default / Balanced / Aikar's Flags / Low-End PC / Generational ZGC, no manual flags needed.
-- **Optimization checkbox** on profile creation — auto-installs Sodium + Lithium (Fabric/Quilt) or Embeddium (Forge/NeoForge).
-- **.mrpack** support (plain ZIP + modrinth.index.json) and **PNG skin upload** with 2D/3D preview + offline CustomSkinLoader.
-- **Java** — auto-download Temurin **Java 8 / 17 / 21** via Adoptium, or use your own java.exe.
-- **Settings** — in-launcher config editor: username, game dir, RAM, Java path, CurseForge API key, music/SFX toggles, auto-backup; **Clean Junk Now** (fast PC cleanup) and **Uninstall NeoLauncher** (removes all mods/instances/Minecraft first, then self-deletes).
-- **Per-profile skins** — each instance stores its own skin (2D texture + head preview, Classic/Slim) via CustomSkinLoader in the instance folder.
-- **Mods enable/disable** — installed mods list shows Enabled/Disabled badges with one-click toggle (`.jar` ↔ `.jar.disabled`).
-- Launch params: game dir, window resolution, JVM args, dev console.
-- Visible styled scrollbars everywhere; version picker lists all available Minecraft versions.
-- Animated splash screen with Nether Wastes background while the launcher boots.
-- Mod icons are cached in memory only (nothing is written to disk).
-- Optimized: async storage/version fetches, cached renders, debounced tab switches, INFO-level logging.
-- **Audio** — background music loops from `music/background` (Haggstrom by C418); a teleport sound plays on every tab switch (easter egg). Toggle via `background_music` / `easter_egg_sound` in config.json.
-- **Java** — install Java 17 or 21 automatically or set your own java.exe path.
-- **Updates** — check for a new NeoLauncher version on GitHub.
-- **Achievements** — 22 achievements with bronze/silver/gold/diamond tiers; each has a real condition and progress bar, unlocked only through stats.
-
 ## Project structure
 
 ```
-main.py          — entry point + global theme (QSS)
-gui.py           — interface (PyQt6, modern dark style)
-achievements.py  — stats and achievement engine (unlock conditions)
-mod_detail.py    — mod/modpack page in the launcher (TLauncher-style, async)
-audio_manager.py — background music loop + teleport easter-egg sound
-launcher_core.py — Minecraft installation and launch
-mod_manager.py   — mod handling (Modrinth)
-modpack_manager.py — modpack handling (.mrpack)
-skin_manager.py  — skins and CustomSkinLoader
-instance_manager.py — profile management (rename, registry, cleanup)
-config.json      — settings + stats (created automatically)
-requirements.txt — dependencies
+main.py            — entry point
+ui/                — interface: window, library, instance, browse, account, settings, achievements, style
+app_config.py      — config.json (validated, saved atomically)
+launcher_core.py   — Minecraft installation and launch
+instance_manager.py — instances, worlds, backups
+content.py         — installed mods/resource packs/shaders and their updates
+mod_manager.py     — Modrinth and CurseForge
+modpack_manager.py — .mrpack modpacks
+java_install.py    — Adoptium JDK download
+skin_manager.py    — skins and CustomSkinLoader
+crash_analyzer.py  — crash hints
+achievements.py    — stats and achievements
+audio_manager.py   — music and sounds
+tasks.py           — background tasks
+tests/             — unit and GUI smoke tests
 ```
 
 ## Dependencies
