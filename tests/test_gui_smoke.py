@@ -27,12 +27,14 @@ class GuiSmokeTest(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
 
         import content
+        import launcher_import
         import instance_manager
         import launcher_core
         import mod_manager
         import modpack_manager
         from ui import checks, style, window as window_module
         from ui.export_dialog import ExportDialog
+        from ui.import_dialog import ImportDialog
         from ui.instance import InstanceDialog
         from ui.library import NewInstanceDialog
 
@@ -147,6 +149,29 @@ class GuiSmokeTest(unittest.TestCase):
         for name in ("account", "settings", "achievements"):
             window.show_page(name)
             shot(window, name)
+        window.show_page("account")
+        account = window.pages["account"]
+        skin = root / "skin.png"
+        from ui.skin_view import default_skin
+        self.assertTrue(default_skin().save(str(skin)))
+        self.assertTrue(account.figure.set_skin(str(skin), True))
+        account.figure.yaw = 2.4
+        shot(window, "skin_back")
+
+        # Another launcher's setup is found in a folder the user picks.
+        other = root / "other" / "instances" / "Old pack"
+        (other / ".minecraft" / "mods").mkdir(parents=True)
+        (other / ".minecraft" / "mods" / "old.jar").write_bytes(b"jar")
+        (other / "mmc-pack.json").write_text(json.dumps({"components": [
+            {"uid": "net.minecraft", "version": "1.20.1"}, {"uid": "net.minecraftforge", "version": "47.2.0"}]}))
+        with patch.object(launcher_import, "scan", lambda *a: launcher_import.scan_folder(root / "other")):
+            importer = ImportDialog(window)
+            importer.show()
+            wait(lambda: importer.list.count() == 1)
+        self.assertEqual((importer.version.text(), importer.loader.currentText()), ("1.20.1", "Forge"))
+        shot(importer, "import")
+        importer.close()
+
         settings = window.pages["settings"]
         for index in range(settings.tabs.count()):
             settings.tabs.setCurrentIndex(index)

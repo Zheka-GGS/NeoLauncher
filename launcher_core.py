@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import os
 import re
 import shlex
@@ -70,47 +71,75 @@ def profile_directory(game_dir: str | Path, profile_id: str) -> Path:
     return result
 
 
+def _version_json(versions_root: Path, version_id: str) -> dict | None:
+    """Metadata of one installed version, or None when it is absent or unreadable."""
+    if not version_id or version_id in (".", "..") or Path(version_id).name != version_id:
+        return None
+    directory = versions_root / version_id
+    junction_check = getattr(directory, "is_junction", None)
+    if directory.is_symlink() or (callable(junction_check) and junction_check()):
+        return None
+    path = directory / f"{version_id}.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 5 * 1024 * 1024:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _loader_from_metadata(data: dict) -> tuple[str, str]:
+    """(loader, build) from the libraries, so custom version names are recognised too."""
+    names = [str(lib.get("name", "")) for lib in data.get("libraries", []) if isinstance(lib, dict)]
+    arguments = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+    game = [value for value in arguments.get("game", []) if isinstance(value, str)]
+    for flag, loader in (("--fml.neoForgeVersion", "NeoForge"), ("--fml.forgeVersion", "Forge")):
+        if flag in game[:-1]:
+            return loader, game[game.index(flag) + 1]
+    for prefix, loader in (("net.fabricmc:fabric-loader:", "Fabric"), ("org.quiltmc:quilt-loader:", "Quilt"),
+                           ("net.neoforged:neoforge:", "NeoForge"), ("net.minecraftforge:forge:", "Forge"),
+                           ("net.minecraftforge:fmlloader:", "Forge")):
+        for name in names:
+            if name.startswith(prefix):
+                build = name[len(prefix):].split(":")[0]
+                return loader, build.split("-", 1)[1] if loader == "Forge" and "-" in build else build
+    return "", ""
+
+
+def describe_version(versions_root: Path, version_id: str) -> tuple[str, str, str]:
+    """(Minecraft version, loader, loader build) of an installed version in any .minecraft."""
+    loader, build, current = "", "", version_id
+    seen = set()
+    while current not in seen:
+        seen.add(current)
+        data = _version_json(versions_root, current)
+        if data is None:
+            break
+        if not loader:
+            loader, build = _loader_from_metadata(data)
+        parent = data.get("inheritsFrom") or data.get("jar")
+        if not isinstance(parent, str) or not parent:
+            break
+        current = parent
+    lowered = version_id.lower()
+    if not loader:
+        loader = ("Fabric" if "fabric" in lowered else "Quilt" if "quilt" in lowered else
+                  "NeoForge" if "neoforge" in lowered else "Forge" if "forge" in lowered else "Vanilla")
+    game = current
+    if loader != "Vanilla" and (game == version_id or "forge" in game.lower()):
+        # No parent recorded: take the Minecraft number out of the name.
+        found = (re.fullmatch(r"(?:fabric|quilt)-loader-.+-(.+)", version_id)
+                 or re.search(r"(?<![\d.])(1\.\d+(?:\.\d+)?|2\d\.\d+(?:\.\d+)?)(?!\d)", version_id))
+        game = found.group(1) if found else version_id
+    return game, loader, build
+
+
 def profile_details(game_dir: str | Path, profile_id: str) -> tuple[str, str]:
     """Return (Minecraft version, loader) using the installed version metadata."""
-    loader = "Vanilla"
-    lowered = profile_id.lower()
-    if lowered.startswith("fabric-loader-"):
-        loader = "Fabric"
-    elif lowered.startswith("quilt-loader-"):
-        loader = "Quilt"
-    elif "neoforge" in lowered:
-        loader = "NeoForge"
-    elif "-forge-" in lowered or lowered.startswith("forge-"):
-        loader = "Forge"
-
     root = Path(game_dir).expanduser().resolve()
-    versions_root = _validate_game_subdirectory(root, "versions")
-    current_id = profile_id
-    for _ in range(8):
-        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", current_id)
-        version_dir = versions_root / safe_id
-        junction_check = getattr(version_dir, "is_junction", None)
-        if version_dir.is_symlink() or (callable(junction_check) and junction_check()):
-            break
-        if not version_dir.exists() or version_dir.resolve().parent != versions_root.resolve():
-            break
-        metadata_path = version_dir / f"{safe_id}.json"
-        if metadata_path.is_symlink() or not metadata_path.is_file() or metadata_path.stat().st_size > 5 * 1024 * 1024:
-            break
-        try:
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            break
-        inherits = metadata.get("inheritsFrom") if isinstance(metadata, dict) else None
-        if not isinstance(inherits, str) or not inherits:
-            break
-        current_id = inherits
-    if current_id == profile_id:
-        if profile_id.startswith(("fabric-loader-", "quilt-loader-")):
-            current_id = profile_id.rsplit("-", 1)[-1]
-        elif "-forge-" in profile_id:
-            current_id = profile_id.split("-forge-", 1)[0]
-    return current_id, loader
+    game, loader, _build = describe_version(_validate_game_subdirectory(root, "versions"), profile_id)
+    return game, loader
 
 
 def loader_versions(loader: str, game_version: str) -> list[str]:
@@ -122,11 +151,14 @@ def loader_versions(loader: str, game_version: str) -> list[str]:
 
 
 def installed_versions(game_dir: str | Path) -> list[str]:
-    lib = _library()
+    """Versions with readable metadata. One broken file must not hide the rest."""
     root = Path(game_dir).expanduser().resolve()
-    _validate_game_subdirectory(root, "versions")
+    versions_root = _validate_game_subdirectory(root, "versions")
+    if not versions_root.is_dir():
+        return []
     return sorted(
-        (entry["id"] for entry in lib.utils.get_installed_versions(str(root))),
+        (entry.name for entry in versions_root.iterdir()
+         if entry.is_dir() and _version_json(versions_root, entry.name) is not None),
         reverse=True,
     )
 
@@ -180,6 +212,26 @@ def _validate_game_subdirectory(root: Path, name: str) -> Path:
     return directory
 
 
+def _installer_java(lib, root: Path, game_version: str, callback: dict) -> str:
+    """The Mojang runtime for this version (downloaded if needed), else a system Java."""
+    component = _java_component(root, game_version) or "jre-legacy"
+    path = lib.runtime.get_executable_path(component, str(root))
+    if not path:
+        lib.runtime.install_jvm_runtime(component, str(root), callback=callback)
+        path = lib.runtime.get_executable_path(component, str(root))
+    path = path or shutil.which("java")
+    if not path:
+        raise RuntimeError("Could not download Java. Install it in Settings › Java and try again.")
+    return str(path)
+
+
+def _remove_partial_versions(root: Path, keep: set[str]) -> None:
+    """A failed installer leaves a version that looks installed but cannot start."""
+    versions_root = _validate_game_subdirectory(root, "versions")
+    for version in set(installed_versions(root)) - keep:
+        shutil.rmtree(versions_root / version, ignore_errors=True)
+
+
 def _install_profile_impl(
     game_version: str,
     loader: str,
@@ -206,12 +258,24 @@ def _install_profile_impl(
                 mod_loader = lib.mod_loader.get_mod_loader(loader_id)
             except ValueError as exc:
                 raise RuntimeError(f"minecraft-launcher-lib does not support {loader}.") from exc
-            profile_id = mod_loader.install(
-                game_version,
-                str(root),
-                loader_version=loader_version,
-                callback=callback,
-            )
+            # Loader installers are Java programs, and the PC may have no Java at all.
+            lib.install.install_minecraft_version(game_version, str(root), callback=callback)
+            java = _installer_java(lib, root, game_version, callback)
+            existing = set(installed_versions(root))
+            try:
+                profile_id = mod_loader.install(
+                    game_version,
+                    str(root),
+                    loader_version=loader_version,
+                    callback=callback,
+                    java=java,
+                )
+            except Exception as exc:
+                _remove_partial_versions(root, existing | {game_version})
+                if isinstance(exc, subprocess.CalledProcessError):
+                    output = (exc.stderr or b"").decode("utf-8", "replace").strip()[-800:]
+                    raise RuntimeError(f"The {loader} installer failed.\n{output}") from exc
+                raise
             if profile_id not in installed_versions(root):
                 raise RuntimeError(f"{loader} installer did not create expected profile {profile_id}.")
             return profile_id

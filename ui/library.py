@@ -30,6 +30,7 @@ import mod_manager
 import modpack_manager
 from ui import style
 from ui.export_dialog import ExportDialog
+from ui.import_dialog import ImportDialog
 from ui.instance import InstanceDialog
 from ui.widgets import ID_ROLE, InstanceTile, button, confirm, label, panel
 
@@ -146,6 +147,7 @@ class LibraryPage(QWidget):
         self.search.setFixedWidth(220)
         self.search.textChanged.connect(lambda _t: self.fill())
         toolbar.addWidget(self.search)
+        toolbar.addWidget(button("From other launchers", self.import_launchers))
         toolbar.addWidget(button("Import .mrpack", self.import_pack))
         toolbar.addWidget(button("+ New instance", self.new_instance, "primary"))
         left.addLayout(toolbar)
@@ -312,6 +314,9 @@ class LibraryPage(QWidget):
             window.reload(record["id"])
 
         window.run_task(f"Installing Minecraft {version}", operation, done)
+
+    def import_launchers(self) -> None:
+        ImportDialog(self.window_).exec()
 
     def import_pack(self) -> None:
         archive, _ = QFileDialog.getOpenFileName(self, "Import modpack", "", "Modrinth pack (*.mrpack)")
