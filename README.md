@@ -84,21 +84,11 @@ Pillow>=10.0
 
 ## Build a single EXE
 
-### PyInstaller build
+Run `build.bat` on Windows. It creates a build environment, runs the tests and
+produces `dist/NeoLauncher.exe` with PyInstaller. Icons and music are bundled;
+config, logs and cache are written next to the exe.
 
-Run [build.bat](/C:/Users/Admin/Desktop/Programming/telegram/game/build.bat).
-
-The script creates a build virtual environment, installs dependencies and Nuitka,
-then produces `dist/NeoLauncher.exe`.
-
-All resources (icons, music) are bundled into one executable. Config, logs and cache
-are written next to the exe at runtime.
-
-```
-python -m PyInstaller --onefile --windowed --name NeoLauncher --add-data "icons;icons" --add-data "music;music" main.py
-```
-
-The result is `dist/NeoLauncher.exe` (single file, no extra folders needed).
+Ready builds are on the [Releases](https://github.com/Zheka-GGS/NeoLauncher/releases) page.
 
 ## GitHub Actions
 

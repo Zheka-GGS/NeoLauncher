@@ -13,3 +13,10 @@ neolauncher.log
 # OS
 .DS_Store
 Thumbs.db
+
+# Runtime and build leftovers
+cache/
+nuitka-*.xml
+*.spec
+.venv-build/
+screenshots/

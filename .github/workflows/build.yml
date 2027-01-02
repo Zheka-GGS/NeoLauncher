@@ -60,11 +60,6 @@ jobs:
           QT_QPA_FONTDIR: C:\Windows\Fonts
         run: python -m unittest discover -s tests -v
 
-      - name: Print screenshots for review
-        if: always() && github.event_name == 'pull_request'
-        shell: pwsh
-        run: if (Test-Path screenshots) { python tools/print_screenshots.py screenshots }
-
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
