@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -30,7 +31,8 @@ class GuiSmokeTest(unittest.TestCase):
         import launcher_core
         import mod_manager
         import modpack_manager
-        from ui import style, window as window_module
+        from ui import checks, style, window as window_module
+        from ui.export_dialog import ExportDialog
         from ui.instance import InstanceDialog
         from ui.library import NewInstanceDialog
 
@@ -72,6 +74,8 @@ class GuiSmokeTest(unittest.TestCase):
             (mod_manager, "search_mods", lambda *a, **k: [dict(HIT)]),
             (mod_manager, "fetch_project", lambda project_id: {"description": "Fast.", "body": "Details"}),
             (mod_manager, "install_mod", fake_install),
+            (mod_manager, "fetch_project_versions", lambda *a, **k: [{"id": "ver1", "version_number": "0.6.0",
+                                                                      "game_versions": ["1.21.1"]}]),
             (modpack_manager, "search_modpacks", lambda *a, **k: [dict(HIT, project_id="pack1", title="Pack")]),
             (modpack_manager, "list_pack_versions",
              lambda project_id: [{"id": "v1", "version_number": "1.0", "game_versions": ["1.21.1"]}]),
@@ -130,7 +134,11 @@ class GuiSmokeTest(unittest.TestCase):
         browse.install()
         wait(lambda: not window.busy_label and browse.is_installed(HIT))
         self.assertEqual(window.profile(first["id"])["mods_count"], 1)
+        browse.toggle_queued()
+        self.assertEqual(list(browse.queue), [HIT["project_id"]])
+        wait(lambda: browse.versions.count() == 2)
         shot(window, "browse")
+        browse.clear_queue()
         browse.set_kind("modpack")
         wait(lambda: browse.results.count() == 1)
         browse.results.setCurrentRow(0)
@@ -154,7 +162,42 @@ class GuiSmokeTest(unittest.TestCase):
         for index in range(dialog.tabs.count()):
             dialog.tabs.setCurrentIndex(index)
             app.processEvents()
+        # Config editor: edit, save, original kept.
+        config_dir = window.profile_dir(first_profile) / "config"
+        config_dir.mkdir()
+        (config_dir / "sodium-options.json").write_text('{\n  "quality": true,\n  "distance": 12\n}\n')
+        dialog = InstanceDialog(window, window.profile(first["id"]), "configs")
+        dialog.show()
+        editor = dialog.configs
+        editor.files.setCurrentRow(0)
+        editor.editor.selectAll()
+        editor.editor.insertPlainText('{\n  "quality": false,\n  "distance": 16\n}\n')
+        self.assertTrue(editor.modified)
+        editor.save()
+        self.assertFalse(editor.modified)
+        self.assertIn("16", (config_dir / "sodium-options.json").read_text())
+        shot(dialog, "configs")
         dialog.close()
+
+        # Dependency check finds a mod that needs a missing library.
+        needy = window.profile_dir(first_profile) / "mods" / "needy.jar"
+        with zipfile.ZipFile(needy, "w") as jar:
+            jar.writestr("fabric.mod.json", json.dumps({"id": "needy", "depends": {"cloth-config2": "*"}}))
+        reports = []
+        with patch.object(checks, "show", lambda window, profile, report, *a, **k: reports.append(report)):
+            checks.check(window, window.profile(first["id"]))
+            wait(lambda: reports)
+        self.assertEqual(list(reports[0].missing), ["cloth-config2"])
+        needy.unlink()
+
+        export = ExportDialog(window, window.profile(first["id"]))
+        export.show()
+        shot(export, "create_modpack")
+        with patch.object(content, "lookup_hashes", lambda hashes: {}), \
+                patch.object(launcher_core, "loader_build", lambda *a: "0.16.0"):
+            export.export(str(root / "pack.mrpack"))
+            wait(lambda: not window.busy_label)
+        self.assertTrue((root / "pack.mrpack").is_file())
 
         new = NewInstanceDialog(window)
         new.show()

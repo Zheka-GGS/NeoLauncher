@@ -12,13 +12,13 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QHeaderView,
     QLineEdit,
     QListView,
     QListWidget,
     QPlainTextEdit,
     QSpinBox,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -28,9 +28,11 @@ from PyQt6.QtWidgets import (
 
 import content
 import instance_manager
+import mod_manager
+from ui import checks
+from ui.config_editor import ConfigEditor
 from ui.widgets import button, confirm, human_size, label
 
-CONFIG_SUFFIXES = {".json", ".json5", ".toml", ".cfg", ".properties", ".txt", ".yaml", ".yml"}
 KIND_TITLES = (("Mods", "mod"), ("Resource packs", "resourcepack"), ("Shaders", "shader"))
 
 
@@ -74,6 +76,16 @@ class InstanceDialog(QDialog):
         row.addWidget(self.update_button)
         layout.addLayout(row)
 
+        tools = QHBoxLayout()
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter installed files")
+        self.filter.textChanged.connect(lambda _t: self._apply_filter())
+        tools.addWidget(self.filter, 1)
+        tools.addWidget(button("Change version", self.change_version))
+        tools.addWidget(button("Check dependencies", self.check_dependencies))
+        tools.addWidget(button("Get more", self.get_more))
+        layout.addLayout(tools)
+
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Name", "Size", "Update"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -107,6 +119,63 @@ class InstanceDialog(QDialog):
             f"{len(self.items)} files. Untick to disable." if self.items
             else "Nothing here yet. Use “Add files” or the Browse page.")
         self.update_button.setEnabled(any(item.path in self.updates for item in self.items))
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        needle = self.filter.text().strip().lower()
+        for row, item in enumerate(self.items):
+            self.table.setRowHidden(row, needle not in f"{item.title} {item.path.name}".lower())
+
+    def check_dependencies(self) -> None:
+        checks.check(self.window_, self.profile, after=self.fill_content)
+
+    def get_more(self) -> None:
+        self.window_.select(self.profile["id"])
+        self.reject()
+        if not self.isVisible():
+            self.window_.show_page("browse")
+
+    def change_version(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.items) or not self.window_.require_stopped(self.profile):
+            return
+        item, kind = self.items[row], self.kind.currentData()
+        if not item.project_id or item.project_id.startswith("cf-"):
+            self.content_note.setText("Versions can be changed for files installed from Modrinth.")
+            return
+        self.content_note.setText("Loading versions…")
+        game, loader = self.profile["game_version"], self.profile["loader"]
+
+        def done(versions: list) -> None:
+            if not self.isVisible():
+                return
+            names = [f"{v.get('version_number', '?')}  [{v.get('id')}]" for v in versions[:80]]
+            self.fill_content()
+            if not names:
+                self.content_note.setText("No compatible versions.")
+                return
+            chosen, accepted = QInputDialog.getItem(self, item.title, "Version:", names, 0, False)
+            if accepted and self.window_.require_stopped(self.profile):
+                self._install_version(item, kind, versions[names.index(chosen)]["id"])
+
+        self.window_.tasks.submit(
+            lambda: mod_manager.fetch_project_versions(item.project_id, game, loader if kind == "mod" else None),
+            done, self.window_.error)
+
+    def _install_version(self, item, kind: str, version_id: str) -> None:
+        directory, window, profile = self.directory, self.window_, self.profile
+
+        def done(_path) -> None:
+            self.updates.clear()
+            self.fill_content()
+            window.content_changed(directory)
+
+        window.run_task(
+            f"Changing version of {item.title}",
+            lambda: mod_manager.install_mod(
+                item.project_id, profile["game_version"], profile["loader"], directory, None, kind,
+                title=item.title, version_id=version_id),
+            done, profile["id"])
 
     def _toggled(self, cell: QTableWidgetItem) -> None:
         if cell.column() != 0 or not self.window_.require_stopped(self.profile):
@@ -257,48 +326,18 @@ class InstanceDialog(QDialog):
 
     # ── configs ───────────────────────────────────────────────
     def _build_configs(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        splitter = QSplitter()
-        files = QListWidget()
-        self.editor = QPlainTextEdit()
-        splitter.addWidget(files)
-        splitter.addWidget(self.editor)
-        splitter.setSizes([260, 620])
-        layout.addWidget(splitter, 1)
-        folder = self.directory / "config"
-        if folder.is_dir():
-            files.addItems(sorted(
-                str(p.relative_to(folder)) for p in folder.rglob("*")
-                if p.is_file() and not p.is_symlink() and p.suffix.lower() in CONFIG_SUFFIXES))
-        self.config_path: Path | None = None
+        self.configs = ConfigEditor(self.window_, self.directory)
+        return self.configs
 
-        def open_file(name: str) -> None:
-            self.config_path = None
-            try:
-                path = folder / name
-                if path.stat().st_size > 2 * 1024 * 1024:
-                    raise OSError("The file is larger than 2 MB.")
-                self.editor.setPlainText(path.read_text(encoding="utf-8"))
-                self.config_path = path
-            except (OSError, UnicodeDecodeError) as exc:
-                self.editor.setPlainText(f"Cannot open this file: {exc}")
+    def reject(self) -> None:
+        if self.configs.confirm_discard():
+            super().reject()
 
-        def save() -> None:
-            if self.config_path is None:
-                return
-            try:
-                self.config_path.write_text(self.editor.toPlainText(), encoding="utf-8")
-                self.window_.log(f"Saved {self.config_path.name}")
-            except OSError as exc:
-                self.window_.error(str(exc))
-
-        files.currentTextChanged.connect(open_file)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(button("Save file", save, "primary"))
-        layout.addLayout(row)
-        return page
+    def closeEvent(self, event) -> None:
+        if self.configs.confirm_discard():
+            event.accept()
+        else:
+            event.ignore()
 
     # ── log ───────────────────────────────────────────────────
     def _build_log(self) -> QWidget:

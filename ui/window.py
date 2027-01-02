@@ -35,6 +35,7 @@ import tasks
 from ui import APP_VERSION, GITHUB_REPO
 from ui.account import AccountPage
 from ui.achievements_page import AchievementsPage
+from ui import checks
 from ui.browse import BrowsePage
 from ui.library import LibraryPage
 from ui.settings import SettingsPage
@@ -320,7 +321,7 @@ class MainWindow(QMainWindow):
             return False
         return True
 
-    def toggle_game(self, profile: dict) -> None:
+    def toggle_game(self, profile: dict, checked: bool = False) -> None:
         key = profile["id"]
         if self.games.is_running(key):
             self.games.stop(key)
@@ -333,6 +334,9 @@ class MainWindow(QMainWindow):
             return
         if profile.get("runtime_missing"):
             self.error("This instance's Minecraft version is not installed. Use Reinstall.")
+            return
+        if not checked and profile["loader"] != "Vanilla" and self.config.get("check_mods_before_launch", True):
+            checks.before_launch(self, profile)
             return
         root = self.game_dir
         config = self.config

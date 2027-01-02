@@ -62,6 +62,7 @@ class Config:
             "background_music": True,
             "easter_egg_sound": True,
             "auto_backup_saves": True,
+            "check_mods_before_launch": True,
             "curseforge_api_key": "",
             "achievements": [],
         }

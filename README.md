@@ -18,7 +18,11 @@ A square dark interface with neon cyan, magenta and lime accents (no rounded cor
 
 - Minecraft installation: Vanilla, Fabric, Forge, NeoForge, Quilt, with a choice of loader version
 - Isolated instances (own mods, saves, configs), rename, duplicate, delete
-- Per-instance content manager: enable/disable, remove, check for and apply mod updates (Modrinth)
+- Per-instance content manager: enable/disable, remove, filter, change version, check for and apply mod updates (Modrinth)
+- Missing dependency check (before launch and on demand) with one-click install from Modrinth; version ranges are not checked
+- Download list: pick several mods and versions, install them together
+- Config editor with search, syntax check (JSON, TOML), and a backup of the original
+- Create your own `.mrpack` modpack from an instance
 - Worlds (backup, delete), screenshots, config files and the game log per instance
 - Modrinth and CurseForge search filtered by the instance version and loader; dependencies installed automatically
 - `.mrpack` modpacks with a version picker and checksum verification
@@ -31,7 +35,7 @@ A square dark interface with neon cyan, magenta and lime accents (no rounded cor
 
 ## Requirements
 
-- Python 3.10 or newer
+- Python 3.11 or newer
 - Windows (primary target, but the code is cross-platform)
 
 ## Installation

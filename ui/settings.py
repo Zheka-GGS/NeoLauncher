@@ -91,6 +91,9 @@ class SettingsPage(QWidget):
         self.backup = QCheckBox("Back up worlds before launch (only when they changed)")
         self.backup.setChecked(bool(config.get("auto_backup_saves")))
         form.addRow("", self.backup)
+        self.check_mods = QCheckBox("Check for missing mod dependencies before launch")
+        self.check_mods.setChecked(bool(config.get("check_mods_before_launch", True)))
+        form.addRow("", self.check_mods)
         form.addRow("", left(button("Save", self.save_game, "primary")))
         return page
 
@@ -107,7 +110,8 @@ class SettingsPage(QWidget):
         self.window_.config.set(
             game_dir=folder, ram_gb=self.ram.value(), window_width=self.win_w.value(),
             window_height=self.win_h.value(), jvm_preset=self.preset.currentText(),
-            auto_backup_saves=self.backup.isChecked())
+            auto_backup_saves=self.backup.isChecked(),
+            check_mods_before_launch=self.check_mods.isChecked())
         self.window_.reload()
         self.window_.status("Settings saved")
 
