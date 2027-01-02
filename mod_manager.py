@@ -19,6 +19,7 @@ from PIL import Image, UnidentifiedImageError
 import paths
 
 _HTTP = requests
+HTTP_ERRORS = (requests.RequestException,)
 
 
 logger = logging.getLogger("mod_manager")
@@ -395,7 +396,9 @@ def install_mod(
     _depth: int = 0,
     title: str = "",
     failed: list[str] | None = None,
+    version_id: str = "",
 ) -> Path:
+    """Install a project; ``version_id`` picks a specific version instead of the newest."""
     import content
 
     logger.info("Installing %s: project=%s version=%s loader=%s game_dir=%s",
@@ -423,7 +426,12 @@ def install_mod(
     versions = response.json()
     if not versions:
         raise RuntimeError("Modrinth has no file for this project for the selected version.")
-    version_data = versions[0]
+    if version_id:
+        version_data = next((v for v in versions if v.get("id") == version_id), None)
+        if version_data is None:
+            raise RuntimeError("That version does not fit this Minecraft version and loader.")
+    else:
+        version_data = versions[0]
     files = version_data.get("files", [])
     file_info = next((item for item in files if item.get("primary")), files[0] if files else None)
     if not file_info or not file_info.get("url"):

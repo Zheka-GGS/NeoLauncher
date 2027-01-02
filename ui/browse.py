@@ -45,6 +45,7 @@ class BrowsePage(QWidget):
         self._offset = 0
         self._more = False
         self._searched = False
+        self.queue: dict[str, dict] = {}  # picked for installing together
         self.kind = "mod"
 
         root = QVBoxLayout(self)
@@ -111,6 +112,17 @@ class BrowsePage(QWidget):
         self.install_button = button("Install", self.install, "primary")
         self.install_button.setEnabled(False)
         detail.addWidget(self.install_button)
+        self.queue_button = button("Add to download list", self.toggle_queued)
+        self.queue_button.setEnabled(False)
+        detail.addWidget(self.queue_button)
+        self.queue_label = label("", "muted", True)
+        detail.addWidget(self.queue_label)
+        row = QHBoxLayout()
+        self.queue_install = button("Install list", self.install_queue, "primary")
+        row.addWidget(self.queue_install, 1)
+        self.queue_clear = button("Clear", self.clear_queue)
+        row.addWidget(self.queue_clear)
+        detail.addLayout(row)
         body.addWidget(side)
         root.addLayout(body, 1)
         self.note = label("", "muted")
@@ -123,6 +135,8 @@ class BrowsePage(QWidget):
         for box in (self.category, self.sort, self.source):
             box.currentIndexChanged.connect(lambda _i: self.search())
         window.profiles_changed.connect(self._fill_targets)
+        self._queue_target = ""
+        self._show_queue()
         self._fill_targets()
         self._update_controls()
 
@@ -144,6 +158,8 @@ class BrowsePage(QWidget):
         index = self.target.findData(current)
         self.target.setCurrentIndex(index if index >= 0 else 0)
         self.target.blockSignals(False)
+        if self.queue and self.target.currentData() != self._queue_target:
+            self.clear_queue()
         self._refresh_installed()
 
     def profile(self) -> dict | None:
@@ -155,6 +171,8 @@ class BrowsePage(QWidget):
         self.results.viewport().update()
 
     def _target_changed(self) -> None:
+        if self.queue and self.target.currentData() != self._queue_target:
+            self.clear_queue()  # versions were chosen for the other instance
         self._refresh_installed()
         if self.kind != "modpack":
             self.search()
@@ -178,7 +196,9 @@ class BrowsePage(QWidget):
         self.target_label.setVisible(not pack)
         self.category.setVisible(self.kind == "mod")
         self.source.setVisible(self.kind == "mod")
-        self.versions.setVisible(pack)
+        for widget in (self.queue_button, self.queue_label, self.queue_install, self.queue_clear):
+            widget.setVisible(not pack)
+        self._show_queue()
 
     # ── searching ─────────────────────────────────────────────
     def search(self) -> None:
@@ -284,6 +304,7 @@ class BrowsePage(QWidget):
         self.gallery.hide()
         self.versions.clear()
         self.install_button.setEnabled(False)
+        self.queue_button.setEnabled(False)
 
     def selected_hit(self) -> dict | None:
         item = self.results.currentItem()
@@ -300,13 +321,22 @@ class BrowsePage(QWidget):
             f"by {hit.get('author', 'unknown')}  ·  {int(hit.get('downloads', 0)):,} downloads")
         self.description.setPlainText(str(hit.get("description", "")))
         self.install_button.setEnabled(True)
+        self.queue_button.setEnabled(True)
+        self._show_queue()
         if hit.get("source") == "curseforge":
             return
         project_id, kind = str(hit["project_id"]), self.kind
+        profile = self.profile()
 
         def operation():
             project = mod_manager.fetch_project(project_id)
-            versions = modpack_manager.list_pack_versions(project_id) if kind == "modpack" else []
+            if kind == "modpack":
+                versions = modpack_manager.list_pack_versions(project_id)
+            elif profile:
+                versions = mod_manager.fetch_project_versions(
+                    project_id, profile["game_version"], profile["loader"] if kind == "mod" else None)
+            else:
+                versions = []
             return project, versions
 
         def done(result) -> None:
@@ -315,6 +345,8 @@ class BrowsePage(QWidget):
             project, versions = result
             body = str(project.get("body") or "")
             self.description.setPlainText(f"{project.get('description', '')}\n\n{body}"[:6000])
+            if kind != "modpack":
+                self.versions.addItem("Newest compatible version", "")
             for version in versions[:80]:
                 games = ", ".join(version.get("game_versions", [])[:2])
                 self.versions.addItem(f"{version.get('version_number', '?')}  ({games})", version.get("id"))
@@ -334,6 +366,32 @@ class BrowsePage(QWidget):
                 self.gallery.show()
 
         self.window_.images.submit(lambda: mod_manager.fetch_project_icon(url), done, lambda _m: None)
+
+    # ── download list ─────────────────────────────────────────
+    def toggle_queued(self) -> None:
+        hit = self.selected_hit()
+        if hit is None or self.profile() is None:
+            return
+        key = str(hit["project_id"])
+        if self.queue.pop(key, None) is None:
+            self.queue[key] = {"hit": hit, "kind": self.kind, "version": self.versions.currentData() or "",
+                               "title": str(hit.get("title", key))}
+            self._queue_target = self.target.currentData()
+        self._show_queue()
+
+    def clear_queue(self) -> None:
+        self.queue.clear()
+        self._show_queue()
+
+    def _show_queue(self) -> None:
+        hit = self.selected_hit() if hasattr(self, "results") else None
+        queued = bool(hit) and str(hit["project_id"]) in self.queue
+        self.queue_button.setText("Remove from download list" if queued else "Add to download list")
+        names = ", ".join(entry["title"] for entry in self.queue.values())
+        self.queue_label.setText(f"Download list ({len(self.queue)}): {names}" if self.queue else "")
+        self.queue_install.setText(f"Install list ({len(self.queue)})")
+        self.queue_install.setEnabled(bool(self.queue))
+        self.queue_clear.setEnabled(bool(self.queue))
 
     # ── installing ────────────────────────────────────────────
     def install(self) -> None:
@@ -363,38 +421,60 @@ class BrowsePage(QWidget):
             lambda: modpack_manager.install_modpack(
                 str(hit["project_id"]), root, window.report_progress, version_id), done)
 
+    def install_queue(self) -> None:
+        if self.queue and confirm(
+                self, "Install", f"Install {len(self.queue)} item(s)? Mods are third-party executable code."):
+            self._install_entries(list(self.queue.values()), self.clear_queue)
+
     def _install_content(self, hit: dict, title: str) -> None:
-        window, kind = self.window_, self.kind
+        self._install_entries([{"hit": hit, "kind": self.kind, "title": title,
+                                "version": self.versions.currentData() or ""}])
+
+    def _install_entries(self, entries: list[dict], after=None) -> None:
+        window = self.window_
         profile = self.profile()
         if profile is None or not window.require_stopped(profile):
             return
         directory = window.profile_dir(profile)
-        project_id = str(hit["project_id"])
         version, loader = profile["game_version"], profile["loader"]
         key = str(window.config.get("curseforge_api_key", ""))
 
-        def progress(current: int, total: int) -> None:
-            window.report_progress(f"Downloading {title}", current, total)
-
         def operation():
             failed: list[str] = []
+            installed = []
             directory.mkdir(parents=True, exist_ok=True)
-            if hit.get("source") == "curseforge":
-                path = mod_manager.install_curseforge_mod(
-                    project_id, version, loader, directory, key, progress)
-                content.remove_other_versions(directory, "mod", f"cf-{project_id}", path.name)
-                content.record(directory, path.name, f"cf-{project_id}", title)
-            else:
-                mod_manager.install_mod(
-                    project_id, version, loader, directory, progress, kind, title=title, failed=failed)
-            return failed
+            for entry in entries:
+                title, project_id = entry["title"], str(entry["hit"]["project_id"])
 
-        def done(failed: list[str]) -> None:
-            window.log(f"Installed {title} into {profile['name']}.")
-            if failed:
-                window.error("Installed, but some required dependencies failed:\n" + "\n".join(failed))
-            if kind == "mod":
-                window.track("mods_installed")
+                def progress(current: int, total: int, title=title) -> None:
+                    window.report_progress(f"Downloading {title}", current, total)
+
+                try:
+                    if entry["hit"].get("source") == "curseforge":
+                        path = mod_manager.install_curseforge_mod(
+                            project_id, version, loader, directory, key, progress)
+                        content.remove_other_versions(directory, "mod", f"cf-{project_id}", path.name)
+                        content.record(directory, path.name, f"cf-{project_id}", title)
+                    else:
+                        mod_manager.install_mod(
+                            project_id, version, loader, directory, progress, entry["kind"],
+                            title=title, failed=failed, version_id=entry["version"])
+                    installed.append(entry)
+                except (*mod_manager.HTTP_ERRORS, OSError, ValueError, RuntimeError) as exc:
+                    failed.append(f"{title}: {exc}")
+            return installed, failed
+
+        def done(result) -> None:
+            installed, failed = result
+            for entry in installed:
+                window.log(f"Installed {entry['title']} into {profile['name']}.")
+                if entry["kind"] == "mod":
+                    window.track("mods_installed")
+            if after:
+                after()
             window.content_changed(directory)
+            if failed:
+                window.error("Some downloads failed:\n" + "\n".join(failed))
 
+        title = entries[0]["title"] if len(entries) == 1 else f"{len(entries)} projects"
         window.run_task(f"Installing {title}", operation, done, profile["id"])

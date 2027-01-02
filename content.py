@@ -140,7 +140,7 @@ def remove_other_versions(instance_dir: str | Path, kind: str, project_id: str, 
             delete(instance_dir, item)
 
 
-def _sha1(path: Path) -> str:
+def sha1(path: Path) -> str:
     digest = hashlib.sha1()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
@@ -158,12 +158,17 @@ def _post(endpoint: str, body: dict) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def lookup_hashes(hashes: list[str]) -> dict:
+    """Modrinth version data for files identified by SHA-1."""
+    return _post("version_files", {"hashes": hashes, "algorithm": "sha1"}) if hashes else {}
+
+
 def find_updates(instance_dir: str | Path, kind: str, game_version: str, loader: str) -> list[Update]:
     """Ask Modrinth which installed files have a newer compatible version."""
     items = list_items(instance_dir, kind)
     if not items:
         return []
-    by_hash = {_sha1(item.path): item for item in items}
+    by_hash = {sha1(item.path): item for item in items}
     body = {"hashes": list(by_hash), "algorithm": "sha1", "game_versions": [game_version]}
     if kind == "mod":
         body["loaders"] = _LOADERS.get(loader, [])

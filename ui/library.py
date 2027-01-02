@@ -29,6 +29,7 @@ import launcher_core
 import mod_manager
 import modpack_manager
 from ui import style
+from ui.export_dialog import ExportDialog
 from ui.instance import InstanceDialog
 from ui.widgets import ID_ROLE, InstanceTile, button, confirm, label, panel
 
@@ -193,7 +194,7 @@ class LibraryPage(QWidget):
             ("Manage", lambda: self.manage("content")), ("Settings", lambda: self.manage("settings")),
             ("Get content", self.browse), ("Open folder", self.folder),
             ("Rename", self.rename), ("Duplicate", self.duplicate),
-            ("Export", self.export), ("Import files", self.import_files),
+            ("Create modpack", self.export), ("Import files", self.import_files),
             ("Reinstall", self.reinstall), ("Delete", self.delete),
         )
         self.actions = []
@@ -355,14 +356,8 @@ class LibraryPage(QWidget):
 
     def export(self) -> None:
         profile = self.window_.profile()
-        if not profile:
-            return
-        target, _ = QFileDialog.getSaveFileName(self, "Export content", f"{profile['id']}.zip", "Zip (*.zip)")
-        if target:
-            root = self.window_.game_dir
-            self.window_.run_task(
-                "Exporting", lambda: instance_manager.export_profile(root, profile, target),
-                lambda count: self.window_.log(f"Exported {count} files to {target}"), profile["id"])
+        if profile and self.window_.require_stopped(profile):
+            ExportDialog(self.window_, profile).exec()
 
     def import_files(self) -> None:
         profile = self.window_.profile()
