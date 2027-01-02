@@ -25,12 +25,12 @@ def default_skin() -> QImage:
         painter.fillRect(u + d, v, w * 2, d, QColor(color))
         painter.fillRect(u, v + d, 2 * (w + d), h, QColor(color))
 
-    box(0, 0, 8, 8, 8, "#2b3450")
-    box(16, 16, 8, 12, 4, "#1c2338")
+    box(0, 0, 8, 8, 8, "#6b7aa8")
+    box(16, 16, 8, 12, 4, "#47557f")
     for u, v in ((40, 16), (32, 48)):
-        box(u, v, 4, 12, 4, "#2b3450")
+        box(u, v, 4, 12, 4, "#6b7aa8")
     for u, v in ((0, 16), (16, 48)):
-        box(u, v, 4, 12, 4, "#141a2c")
+        box(u, v, 4, 12, 4, "#34405f")
     for x in (9, 13):
         painter.fillRect(x, 11, 2, 2, QColor(style.CYAN))
     painter.fillRect(20, 24, 8, 1, QColor(style.MAGENTA))
@@ -87,7 +87,7 @@ class SkinView(QWidget):
         self.shaded = self.skin.copy()
         painter = QPainter(self.shaded)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
-        painter.fillRect(self.shaded.rect(), QColor(0, 0, 0, 80))
+        painter.fillRect(self.shaded.rect(), QColor(0, 0, 0, 65))
         painter.end()
         self.update()
         return loaded
@@ -149,7 +149,7 @@ class SkinView(QWidget):
                         continue
                     points = [self._rotate(*self._move(self._swing(c, angle, pivot))) for c in corners]
                     faces.append(([QPointF(centre_x + p[0] * scale, centre_y - p[1] * scale) for p in points],
-                                  rect, facing[2] < 0.75))
+                                  rect, facing[2] < 0.55))
             depth = self._rotate(*self._move(self._swing((x + w / 2, y + h / 2, z + d / 2), angle, pivot)))[2]
             drawn.append((depth, faces))
         for _depth, faces in sorted(drawn, key=lambda item: item[0]):
